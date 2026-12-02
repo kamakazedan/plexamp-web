@@ -675,7 +675,7 @@ const QUALITIES = [
 ];
 
 const FADES = [
-  ['smart', 'Smart', 'Fades where the music ends, and keeps albums gapless.'],
+  ['smart', 'Smart', 'Fades only songs that fade out, and keeps albums gapless.'],
   ['always', 'Always', 'Fades between every track.'],
   ['off', 'Off', 'No fades.'],
 ];

@@ -5565,8 +5565,9 @@ with sync_playwright() as pw:
             c.close()
 
     # ---------- fades: crossfades and gapless changes of track ----------
-    # Mock tracks are 20 seconds long; some end with 6 seconds of silence,
-    # some start with 3 (see dev/mock-plex.py).
+    # Mock tracks are 20 seconds long, and their music fades out over its last
+    # 5 seconds; some end with 6 seconds of silence (after the fade-out), some
+    # start with 3 (see dev/mock-plex.py).
     if run('fades'):
         ctx = browser.new_context(**MOBILE)
         page = ctx.new_page()
@@ -5582,7 +5583,14 @@ with sync_playwright() as pw:
         qe = next(t for t in tracks if int(t['ratingKey']) % 3 and not t['silentEnd'] and not t['silentStart']
                   and t['ratingKey'] not in (c['ratingKey'], d['ratingKey']))
         qn = next(t for t in tracks if not t['silentStart'] and t['album'] != qe['album'] and t['ratingKey'] != a['ratingKey'])
-        mock(f'/__mock/config?quiet={qe["ratingKey"]}')
+        # Songs that end cold (loud to the last, as one that ends with a bang,
+        # and analysed): one with silence after its music, one without, and
+        # one to follow that, from another album.
+        taken = {t['ratingKey'] for t in (a, b, c, d, qe, qn)}
+        cx = next(t for t in tracks if t['silentEnd'] and int(t['ratingKey']) % 3 and t['ratingKey'] not in taken and t['album'] != b['album'])
+        cy = next(t for t in tracks if int(t['ratingKey']) % 3 and not t['silentEnd'] and not t['silentStart'] and t['ratingKey'] not in taken)
+        cz = next(t for t in tracks if not t['silentStart'] and t['album'] != cy['album'] and t['ratingKey'] not in taken | {cx['ratingKey'], cy['ratingKey']})
+        mock(f'/__mock/config?quiet={qe["ratingKey"]}&cold={cx["ratingKey"]},{cy["ratingKey"]}')
 
         def queue(ids, at):
             """Play these tracks (by id), starting `at` seconds into the first."""
@@ -5617,8 +5625,9 @@ with sync_playwright() as pw:
                     return x['t'], y['t']
             return None, None
 
-        # Smart (the default): the next track fades in where this one's music
-        # ends, skipping the silence after it and before the next one's.
+        # Smart (the default): the next track fades in as this one fades out,
+        # ending where its music ends, skipping the silence after it and
+        # before the next one's.
         queue([a['ratingKey'], b['ratingKey']], 7)
         got = watch(14, b['ratingKey'])
         fading = [x for x in got if x['kind'] == 'fade']
@@ -5640,6 +5649,24 @@ with sync_playwright() as pw:
         check('fades: the next track on the same album follows gaplessly, without a fade',
               not any(x['kind'] == 'fade' for x in got) and all(min(x['vols']) == 1 for x in got)
               and last is not None and last > 19 and first < 1.5, f'{last} -> {first}')
+
+        # A song that ends cold (loud to the last, as one that ends with a
+        # bang) isn't faded: it plays out, and the next starts straight after,
+        # at full volume, where its music ends (the silence after it skipped),
+        # from where the next one's starts...
+        queue([cx['ratingKey'], b['ratingKey']], 10)
+        got = watch(8, b['ratingKey'])
+        last, first = switch_point(got, cx['ratingKey'], b['ratingKey'])
+        check('fades: a song that ends cold (loud to the last) isn\'t faded: it plays out, and the next starts straight after, at full volume, the silence between skipped',
+              not any(x['kind'] == 'fade' for x in got) and all(min(x['vols']) == 1 for x in got)
+              and last is not None and 13.5 <= last < 15.5 and first is not None and 2.4 <= first < 4.5, f'{last} -> {first} {[x["kind"] for x in got]}')
+        # ...or, with no silence after its music, gaplessly as it ends.
+        queue([cy['ratingKey'], cz['ratingKey']], 15.5)
+        got = watch(8, cz['ratingKey'])
+        last, first = switch_point(got, cy['ratingKey'], cz['ratingKey'])
+        check('fades: ...or, with no silence after it, gaplessly as it ends',
+              not any(x['kind'] == 'fade' for x in got) and all(min(x['vols']) == 1 for x in got)
+              and last is not None and last > 19 and first is not None and first < 1.5, f'{last} -> {first} {[x["kind"] for x in got]}')
 
         # Pausing in the middle of a fade pauses both tracks; Next goes straight on.
         queue([a['ratingKey'], b['ratingKey']], 10.5)
@@ -5676,8 +5703,8 @@ with sync_playwright() as pw:
         wait_for(lambda: player(page, 'p.spare.qid != null && p.spare.qid === p.queue[1]?.qid'), 6, 0.1)
         player(page, "(Object.defineProperty(p.spare.el, 'readyState', { configurable: true, get: () => 1 }), true)")
         wait_for(lambda: player(page, "p.transition?.plan.kind === 'fade'"), 8, 0.1)
-        page.wait_for_timeout(1200)
-        held = watch(0.8)
+        page.wait_for_timeout(500)
+        held = watch(0.6)
         player(page, '(p.decks.forEach((d) => delete d.el.readyState), true)')
         got = watch(10, b['ratingKey'])
         mid = [x for x in got if x['kind'] == 'fade' and 0.15 < min(x['vols']) and max(x['vols']) < 0.97]
@@ -5734,9 +5761,13 @@ with sync_playwright() as pw:
         # ending, the fade lasts until the track is nearly silent (2 seconds
         # at least, quick where it's nearly silent already), until its music
         # ends where it never gets that quiet, and for Crossfade length where
-        # it ends cold; where it only goes quiet at the very last, starting
-        # early enough for 2 seconds of it. (No longer than a third of the
-        # next track, here 20 seconds long.)
+        # it fades out without one; where it only goes quiet at the very last,
+        # starting early enough for 2 seconds of it. (No longer than a third
+        # of the next track, here 20 seconds long.) It never starts while the
+        # track's still loud: one loud until shortly before its music ends (a
+        # last chord ringing out) fades from there. One that ends cold (loud
+        # to the last), or that isn't analysed, isn't faded: the next starts
+        # as its music ends.
         queue([qe['ratingKey'], qn['ratingKey']], 1)
         js(page, "() => import('./js/player.js').then(({ player }) => player.pause())")
         plans = js(page, """() => Promise.all([import('./js/player.js'), import('./js/state.js')]).then(([{ player: p }, { app }]) => {
@@ -5744,8 +5775,12 @@ with sync_playwright() as pw:
                 fadeout: { start: 0, end: 19.4, quietFrom: { soft: 14, quiet: 15.4, hushed: 16.8 } },
                 long: { start: 0, end: 19.5, quietFrom: { soft: 8, quiet: 11, hushed: 16 } },
                 nohush: { start: 0, end: 19.5, quietFrom: { soft: 12, quiet: 13, hushed: null } },
-                cold: { start: 0, end: 19.5, quietFrom: { soft: null, quiet: null, hushed: null } },
+                faded: { start: 0, end: 19.5, loudUntil: 12, cold: false, quietFrom: { soft: null, quiet: null, hushed: null } },
                 late: { start: 0, end: 19.4, quietFrom: { soft: 18.9, quiet: 19.1, hushed: 19.3 } },
+                ringing: { start: 0, end: 19.5, loudUntil: 17.5, cold: false, quietFrom: { soft: null, quiet: null, hushed: null } },
+                cold: { start: 0, end: 19.5, loudUntil: 19.4, cold: true, quietFrom: { soft: null, quiet: null, hushed: null } },
+                coldsilence: { start: 0, end: 14.1, loudUntil: 14, cold: true, quietFrom: { soft: null, quiet: null, hushed: null } },
+                unknown: null,
             };
             const cur = p.current, next = p.queue[p.index + 1], was = app.settings.quietEndings;
             const out = {};
@@ -5755,7 +5790,8 @@ with sync_playwright() as pw:
                     p.spans.set(cur.id, span);
                     p.spans.set(next.id, { start: 0, end: next.duration / 1000, quietFrom: {} });
                     const plan = p.nextPlan();
-                    out[`${name}.${kind}`] = plan && [Math.round(plan.at * 100) / 100, Math.round(plan.fade * 100) / 100];
+                    const r = (x) => Math.round(x * 100) / 100;
+                    out[`${name}.${kind}`] = plan && [plan.kind, r(plan.at), plan.kind === 'fade' ? r(plan.fade) : null];
                 }
             }
             app.settings.quietEndings = was;
@@ -5766,10 +5802,20 @@ with sync_playwright() as pw:
         want = {'fadeout.soft': [14, 2.8], 'fadeout.quiet': [15.4, 2], 'fadeout.hushed': [16.8, 2],
                 'long.soft': [9.75, 6.25], 'long.quiet': [11, 5], 'long.hushed': [16, 2],
                 'nohush.soft': [12, 6.67], 'nohush.quiet': [13, 6.5], 'nohush.hushed': [14.5, 5],
-                'cold.soft': [14.5, 5], 'cold.quiet': [14.5, 5], 'cold.hushed': [14.5, 5],
-                'late.soft': [17.4, 2], 'late.quiet': [17.4, 2], 'late.hushed': [17.4, 2]}
-        off = {k: (plans.get(k), v) for k, v in want.items() if not plans.get(k) or any(abs(a - b) > 0.02 for a, b in zip(plans[k], v))}
-        check('fades: smart crossfade length: over a quiet ending, until the track is nearly silent (or its music ends); Crossfade length where it ends cold', not off, str(off))
+                'faded.soft': [14.5, 5], 'faded.quiet': [14.5, 5], 'faded.hushed': [14.5, 5],
+                'late.soft': [17.4, 2], 'late.quiet': [17.4, 2], 'late.hushed': [17.4, 2],
+                'ringing.soft': [17.5, 2], 'ringing.quiet': [17.5, 2], 'ringing.hushed': [17.5, 2]}
+        want = {k: ['fade', *v] for k, v in want.items()}
+        # (Not faded: as the music ends where there's silence after it, else gaplessly at the end, 20 s.)
+        for kind in ('soft', 'quiet', 'hushed'):
+            want[f'cold.{kind}'] = want[f'unknown.{kind}'] = ['gapless', 19.94, None]
+            want[f'coldsilence.{kind}'] = ['cut', 14.1, None]
+
+        def differs(got, w):
+            return not got or got[0] != w[0] or any((x is None) != (y is None) or (x is not None and abs(x - y) > 0.02) for x, y in zip(got[1:], w[1:]))
+        off = {k: (plans.get(k), v) for k, v in want.items() if differs(plans.get(k), v)}
+        check('fades: smart crossfade length: over a quiet ending, until the track is nearly silent (or its music ends); Crossfade length where it fades out without one;'
+              ' never while it\'s still loud; no fade where it ends cold, or isn\'t analysed', not off, str(off))
         # How quiet it has to be is a setting: "nearly silent" lets this one
         # play out, and the fade comes at the end.
         settings(page, {'quietEndings': 'hushed'})
@@ -5793,7 +5839,7 @@ with sync_playwright() as pw:
         # data, part-way through the fade): after a moment (here 1 s) the
         # change is done with, and the next track plays on, rather than the
         # fade, timed by the one fading out, waiting with it.
-        used = {t['ratingKey'] for t in (a, b, c, d, qe, qn)}
+        used = {t['ratingKey'] for t in (a, b, c, d, qe, qn, cx, cy, cz)}
         e, f = [t for t in tracks if t['ratingKey'] not in used and not t['silentEnd'] and not t['silentStart']][-2:]
         js(page, "() => import('./js/player.js').then(({ player }) => Object.assign(player.stallLimits, { fade: 1000 }))")
         queue([e['ratingKey'], f['ratingKey']], 12)
@@ -5836,7 +5882,7 @@ with sync_playwright() as pw:
         saved = js(page, "() => import('./js/state.js').then(({ app }) => app.settings.quietEndings)")
         check('fades: Quiet endings is set there too, for Smart only', shown and gone and saved == 'hushed', f'{shown} {gone} {saved}')
         settings(page, {'quietEndings': 'quiet', 'fadeLength': 5})
-        mock('/__mock/config?quiet=')
+        mock('/__mock/config?quiet=&cold=')
         ctx.close()
 
     # ---------- loudness: levelling, from the server's loudness analysis ----------

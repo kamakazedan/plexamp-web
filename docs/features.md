@@ -57,7 +57,7 @@ AI playlists and the AI DJ have a page of their own: [ai.md](ai.md).
 - **Converted tracks** (a lower **Streaming quality**, or a format the browser can't play) are marked with their bitrate. Tap the mark to see why. A track already at your quality, or lower, plays as it is.
 - **Ratings**: a favourite tick to begin with (five stars in Plex). Stars or thumbs are in **Settings › Experience**. Ratings save to Plex.
 - **❤️ Tracks**: tracks you tick, give five stars or a thumbs up go in your ❤️ Tracks playlist, as in Plexamp.
-- **Gapless playback and crossfades**: albums play gaplessly. **Smart** crossfade uses your server's loudness analysis to start the next track where the music really ends, over a quiet ending too (**Settings › Playback › Quiet endings** sets how quiet).
+- **Gapless playback and crossfades**: albums play gaplessly. **Smart** crossfade uses your server's loudness analysis to fade into the next track as a song fades out, over a quiet ending too (**Settings › Playback › Quiet endings** sets how quiet). A song that ends with a bang isn't faded: it plays out, and the next starts straight after.
 - **Loudness levelling** (on to begin with): loud tracks are turned down to match quieter ones, at the level Spotify and TIDAL use. Nothing is turned up, so nothing distorts. Not on iPhone or iPad.
 - **Load ahead** (each device's own, one track to begin with): the next 1 to 10 tracks load in full, so a dropped connection doesn't stop the music. Each choice says about how much memory it takes. The track playing always comes first.
 - **Keep played tracks** (one to begin with): the last 1 to 5 tracks stay in memory, so going back plays them at once.
@@ -250,7 +250,7 @@ Where your account is in a Plex Home, **Settings › Account › Switch user** l
 
 - **Formats**: files play as they are where the browser can (FLAC, MP3, AAC, Opus, WAV; ALAC mostly in Safari). Anything else is converted by your server.
 - **Sonic features** (similar tracks, Sonic path, sonically similar artists, artist radio, the sound-based DJs) need sonic analysis turned on for the library in Plex.
-- **Smart crossfade and the waveform** need Plex's loudness analysis (**Settings › Library › Analyze audio tracks for loudness** in Plex). Without it, Smart fades at the very end of each track.
+- **Smart crossfade and the waveform** need Plex's loudness analysis (**Settings › Library › Analyze audio tracks for loudness** in Plex). Without it, Smart can't tell a fade-out from a song that ends with a bang, so it doesn't fade: tracks play gaplessly. **Always** fades anyway.
 - **iPhone and iPad** don't let web pages change the volume, so there's no crossfade or loudness levelling there.
 - **When the connection drops**: what's loaded keeps playing, and a track that can't load waits for the connection rather than being skipped. It's never switched to another quality for you: the player suggests a lower Streaming quality instead. Plays and ratings made meanwhile reach Plex once it's back.
 - **Without the internet**: with your Plex server letting the player in, everyone signed in carries on, and an offline password can sign in afresh (see [Offline mode](configuration.md#offline-mode)).
