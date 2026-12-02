@@ -3,6 +3,23 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.4 - 2026-12-02
+
+### Fixed
+
+- **Downloads used mobile data in the Android app.** A track played just as
+  the app opened (by a car's Bluetooth, say) could come from your server
+  before the player had heard from the app what's on the phone, and the
+  next track with it, each streamed to the end over mobile data (where a
+  weak signal can make it stutter, too). Now the player waits a moment for
+  the app and plays them from the phone. A track that's already
+  coming from the server carries on from the phone, from where it was, as
+  soon as it's known to be there (or **Play downloads** is set to
+  **Always**), and nothing's loaded ahead from the server till then.
+- **A download that once wouldn't play** (a damaged file, say) played from
+  the server for as long as the app stayed open, even after it was
+  downloaded again. Now it plays from the phone again once it's back.
+
 ## 0.41.3 - 2026-11-27
 
 ### Fixed

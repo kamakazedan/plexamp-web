@@ -18,7 +18,7 @@ import { loudnessOf, audibleSpan, followsOnAlbum, canFade } from './transitions.
 import { Prefetcher, cachedLoader, recordingLoader, LONG_FORM_MS } from './prefetch.js';
 import { connection, connectionLost, connectionBack, serverAnswers } from './connection.js';
 import { keepPlayed, flush } from './outbox.js';
-import { localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl } from './downloads.js';
+import { downloads, downloadsKnown, whenDownloadsKnown, localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl } from './downloads.js';
 
 // (Tracks at least this long count as long-form: see prefetch.js, which
 // this module imports, so it's kept there.)
@@ -573,6 +573,8 @@ class Player extends EventTarget {
       this.updateMediaSession();
     });
     if (app.settings.playbackSpeed) this.speed = Number(app.settings.speed) || 1;
+    // What's on the phone changed (the Android app: see downloads.js).
+    downloads.addEventListener('change', () => this.downloadsChanged());
   }
 
   // ---------- getters ----------
@@ -851,6 +853,18 @@ class Player extends EventTarget {
     if (!track || !app.server) return this.reset();
 
     const token = ++this.loadToken;
+    // The Android app, just opened, and yet to say what's on the phone: a
+    // moment for it to (see whenDownloadsKnown), so a track that's there
+    // isn't streamed from the server meanwhile. (Played or paused while it
+    // waits: as asked then.)
+    if (!downloadsKnown()) {
+      this.loadingQid = track.qid;
+      this.loadAutoplay = autoplay;
+      if (autoplay) this.setState('loading');
+      await whenDownloadsKnown();
+      if (token !== this.loadToken) return;
+      autoplay = this.loadAutoplay;
+    }
     const quality = app.settings.quality;
     // Loaded ahead, or kept once played (prefetch.js): from memory, as the
     // playback it was loaded ahead as (or, played again, another). Not to
@@ -1089,6 +1103,43 @@ class Player extends EventTarget {
       reportPrev: false,
       resume: true,
     });
+  }
+
+  // What's on the phone changed (the Android app: downloads.js), or Play
+  // downloads did: the track playing, if it's coming from the server and
+  // is on the phone now, plays from the phone from where it is (paused, it
+  // does once it's played again: nothing more's fetched for it meanwhile);
+  // a next track loaded the other way is loaded again when it's due; and
+  // loading ahead looks again. (One playing from the phone carries on from
+  // there, whatever's changed: it's there already.)
+  downloadsChanged() {
+    if (this.cast || this.remote || this.routed || this.useMediaToken) return;
+    const ni = this.nextIndex();
+    const next = ni === -1 ? null : this.queue[ni];
+    const spare = this.spare;
+    const preloaded = spare.qid ?? spare.loadingQid;
+    if (!this.transition && preloaded != null && next && preloaded === next.qid && !sameSource(spare, this.sourceFor(next, false))) spare.reset();
+    this.ahead.plan();
+    const t = this.current;
+    const deck = this.deck;
+    if (!t || this.transition || this.loadingQid != null || deck.qid !== t.qid || !deck.hasSource() || deck.local || deck.forced) return;
+    if (!this.sourceFor(t, false).local) return;
+    const at = this.time;
+    const playing = this.isPlaying && !deck.el.paused;
+    debugLog('downloads', `“${t.title}” is on the phone: it plays from there${playing ? ` now, from ${at.toFixed(1)} s` : ' once it’s played again'}`);
+    if (!playing) {
+      this.savePosition();
+      this.saveProgress(true);
+      this.cancelRescue();
+      this.setPendingSeek(null);
+      this.resumeAs = { qid: t.qid, playback: deck.playback, forced: false };
+      deck.reset();
+      this.restoredAt = at;
+      this.transcoding = false;
+      this.queueTime();
+      return;
+    }
+    this.load(this.index, { autoplay: true, startAt: this.restartAt(t, at), reportPrev: false, resume: true });
   }
 
   // Where `track`, loaded again, starts: at `at`, or in a Play Together

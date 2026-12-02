@@ -6465,7 +6465,9 @@ with sync_playwright() as pw:
         # `old`, an app from before it could be asked to check (0.2.3),
         # `waitFor`, what a playlist added waits for ('wifi': on mobile data,
         # with Wi-Fi only), and another server's playlist on the phone
-        # (`elsewhere`), as the app keeps each server's apart (0.3.0). What
+        # (`elsewhere`), as the app keeps each server's apart (0.3.0). Like
+        # the app, it keeps what it has as the page's opened again, and
+        # sessionStorage's __dlSlow has it slow to answer (in ms). What
         # the app serves at the player's own address (tracks,
         # playlists as they were downloaded, and covers) comes from a route,
         # from the mock, as the app's would come from the phone (`served`).
@@ -6474,10 +6476,13 @@ with sync_playwright() as pw:
         ctx = browser.new_context(**MOBILE)
         ctx.expose_function('__dlAsked', lambda op, args: asked.append((op, args)))
         ctx.add_init_script('window.__dlCatalog = ' + json.dumps(catalog) + ';' + """(() => {
-            const st = { settings: { quality: 'original', network: 'wifi', prefer: 'always' }, storage: { free: 10e9, total: 128e9, used: 0 },
+            const kept = (() => { try { return JSON.parse(sessionStorage.getItem('__dlState')); } catch { return null; } })();
+            const st = kept || { settings: { quality: 'original', network: 'wifi', prefer: 'always' }, storage: { free: 10e9, total: 128e9, used: 0 },
                 status: { state: 'idle' }, server: null, name: null, playlists: [], tracks: [], syncedAt: 0, metered: false, others: [] };
+            const keep = () => { try { sessionStorage.setItem('__dlState', JSON.stringify(st)); } catch {} };
+            const slow = () => { try { return Number(sessionStorage.getItem('__dlSlow')) || 30; } catch { return 30; } };
             const watchers = new Set();
-            const tell = () => { const s = JSON.parse(JSON.stringify(st)); watchers.forEach((fn) => fn(s)); return s; };
+            const tell = () => { keep(); const s = JSON.parse(JSON.stringify(st)); watchers.forEach((fn) => fn(s)); return s; };
             const dl = (window.__dl = { refuse: null, old: false, waitFor: null });
             const used = () => {
                 st.storage.used = [...st.playlists, ...st.others.flatMap((o) => o.playlists)].reduce((n, x) => n + x.bytes, 0);
@@ -6550,7 +6555,7 @@ with sync_playwright() as pw:
             };
             const ask = (op, args = {}) => new Promise((resolve, reject) => {
                 window.__dlAsked(op, args);
-                setTimeout(() => { try { ops[op](args); } catch (e) { return reject(e); } resolve(tell()); }, 30);
+                setTimeout(() => { try { ops[op](args); } catch (e) { return reject(e); } resolve(tell()); }, slow());
             });
             // (As page-bridge.js has them: `server`, the server they're from.)
             const local = (path, server) => {
@@ -6583,6 +6588,7 @@ with sync_playwright() as pw:
         # Another server's (as if the player had been on it): its "Road
         # trip", with Workout's tracks, as that server gave them.
         OTHER, ROAD = 'f00dfeed' * 5, '90001'
+        broken = set()  # tracks whose files on the phone won't play (damaged, say)
 
         def from_phone(route):
             url = urllib.parse.urlparse(route.request.url)
@@ -6590,8 +6596,17 @@ with sync_playwright() as pw:
             served.append(what + (f'?{url.query}' if url.query else ''))
             theirs = urllib.parse.parse_qs(url.query).get('server') == [OTHER]
             if what.startswith('track/'):
+                if what[6:] in broken:
+                    return route.fulfill(status=200, body=b'not audio', content_type='audio/wav')
                 with urllib.request.urlopen(f'{MOCK}/library/parts/{what[6:]}/0/file.flac', timeout=20) as r:
-                    return route.fulfill(status=200, body=r.read(), content_type='audio/wav')
+                    body = r.read()
+                # (A part of it, where asked, as the app answers: see DownloadServer.kt.)
+                part = re.fullmatch(r'bytes=(\d+)-(\d*)', route.request.headers.get('range', ''))
+                if part and int(part.group(1)) < len(body):
+                    start, end = int(part.group(1)), min(int(part.group(2) or len(body) - 1), len(body) - 1)
+                    return route.fulfill(status=206, body=body[start:end + 1], headers={
+                        'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Range': f'bytes {start}-{end}/{len(body)}'})
+                return route.fulfill(status=200, body=body, headers={'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes'})
             if what.startswith('playlist/'):
                 key = what[9:]
                 if theirs and key != ROAD:
@@ -6786,8 +6801,62 @@ with sync_playwright() as pw:
         wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 1"), 10)
         second = player(dpage, '({ src: p.audio.currentSrc, local: p.deck.local })')
         check('downloads: ...and from the server, with Play downloads on Only offline', not second['local'] and '__plexamp-web-android' not in second['src'], json.dumps(second))
-        player(dpage, 'p.pause()')
+
+        # Play downloads on Always again, while that one plays: it carries on
+        # from the phone, from where it was (no more of it from the server).
+        wait_for(lambda: player(dpage, 'p.time >= 2'), 10, 0.1)
+        at = player(dpage, 'p.time')
         dpage.evaluate("() => import('./js/downloads.js').then((m) => m.setDownloads({ prefer: 'always' }))")
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 1 && p.deck.local"), 10, 0.1)
+        moved = player(dpage, '({ src: p.audio.currentSrc, local: p.deck.local, t: p.time })')
+        check('downloads: ...and back on Always, the one playing from the server carries on from the phone, from where it was',
+              moved['local'] and '/__plexamp-web-android/downloads/track/' in moved['src'] and at - 0.5 <= moved['t'] <= at + 4,
+              f'at {at:.1f} s, then {json.dumps(moved)}')
+
+        # The app slow to answer as the page opens (as it starts, say): a
+        # track played meanwhile waits for it, then plays from the phone,
+        # with nothing of it (nor of the next, loaded ahead) asked of the
+        # server.
+        was = js(dpage, "() => import('./js/state.js').then(({ app }) => ({ loadAhead: app.settings.loadAhead, keepPlayed: app.settings.keepPlayed }))")
+        settings(dpage, {'loadAhead': 1, 'keepPlayed': 1})
+        player(dpage, 'p.pause()')
+        files = []
+        to_files = lambda req: files.append(req.url) if '/library/parts/' in req.url or '/transcode/universal' in req.url else None
+        dpage.evaluate("() => sessionStorage.setItem('__dlSlow', '1500')")
+        dpage.on('request', to_files)
+        dpage.reload()
+        player(dpage, 'p.play()')
+        waited = player(dpage, "p.state === 'loading' && !p.deck.hasSource()")
+        wait_for(lambda: player(dpage, "p.state === 'playing'"), 10, 0.1)
+        dpage.wait_for_timeout(1500)
+        slow = player(dpage, '({ src: p.audio.currentSrc, local: p.deck.local, index: p.index })')
+        dpage.remove_listener('request', to_files)
+        dpage.evaluate("() => sessionStorage.removeItem('__dlSlow')")
+        settings(dpage, was)
+        check('downloads: the app slow to answer as the page opens, a track played meanwhile waits for it, and plays from the phone',
+              waited and slow['local'] and slow['index'] == 1 and '/__plexamp-web-android/downloads/track/' in slow['src'], json.dumps(slow))
+        check('downloads: ...with nothing asked of the server for it, nor loaded ahead from there', not files, files[:3])
+
+        # One whose file on the phone won't play (damaged, say): from the
+        # server, and the app's asked to download it again. Once it has, it
+        # plays from the phone again, from where it was.
+        # (Not the next one, which is loaded already, ready to follow on.)
+        damaged = catalog[sunday]['tracks'][3]
+        broken.add(damaged)
+        player(dpage, 'p.jump(3)')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 3"), 10, 0.1)
+        fallback = player(dpage, '({ src: p.audio.currentSrc, local: p.deck.local, id: p.current?.id })')
+        check('downloads: a downloaded track that won\'t play from the phone plays from the server, and the app\'s told',
+              not fallback['local'] and fallback['id'] == damaged and '/library/parts/' in fallback['src'] and {'track': damaged, 'server': source['id']} in dl_asked('bad'),
+              f'{json.dumps(fallback)} {dl_asked("bad")}')
+        broken.discard(damaged)
+        wait_for(lambda: player(dpage, 'p.time >= 1'), 10, 0.1)
+        dpage.evaluate('(id) => window.__dl.finish(id)', sunday)
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 3 && p.deck.local"), 10, 0.1)
+        again = player(dpage, '({ src: p.audio.currentSrc, local: p.deck.local, t: p.time })')
+        check('downloads: ...and once it\'s downloaded again, it plays from the phone again',
+              again['local'] and f'/__plexamp-web-android/downloads/track/{damaged}' in again['src'] and again['t'] >= 0.5, json.dumps(again))
+        player(dpage, 'p.pause()')
 
         # (The playlists marked as on the phone in full, on the page on screen.)
         marked = lambda: sorted(js(dpage, "() => [...document.querySelectorAll('.grid .card')].filter((c) => c.querySelector('downloaded-mark:not([hidden])')).map((c) => c.querySelector('.card-title').textContent)"))

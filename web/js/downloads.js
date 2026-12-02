@@ -35,6 +35,24 @@ let saved = new Set(); // the ids of this server's tracks on the phone
 let others = []; // each other server's: { server, name, playlists, saved, syncedAt }
 const unplayable = new Set(); // downloaded tracks that wouldn't play here this time (see notPlayable)
 
+// Whether the app has said what's on the phone since the page opened (or
+// it's been waited for long enough: ANSWER_WAIT). Until then the player
+// waits for it before it asks the server for a track, and loads nothing
+// ahead, so a track on the phone isn't streamed while the app answers.
+const ANSWER_WAIT = 3000;
+let known = false;
+let settle = null;
+const answered = new Promise((resolve) => {
+  settle = resolve;
+});
+function nowKnown() {
+  if (known) return;
+  known = true;
+  settle();
+}
+export const downloadsKnown = () => known || !bridge();
+export const whenDownloadsKnown = () => (downloadsKnown() ? Promise.resolve() : answered);
+
 // Whether downloads can be had here: in the Android app, signed in with
 // Plex (not the offline password, whose sign-in can't reach the server).
 export const downloadsHere = () => !!bridge() && !!app.auth?.token && !app.auth.offline;
@@ -69,6 +87,7 @@ function took(next) {
   if (!next || typeof next !== 'object') return;
   told = next;
   sort();
+  nowKnown();
   downloads.dispatchEvent(new Event('change'));
 }
 
@@ -108,6 +127,13 @@ function sort() {
       saved: new Set((o.tracks || []).map(String)),
       syncedAt: o.syncedAt || 0,
     }));
+  // One that wouldn't play, and the app has let go of since: once it's
+  // downloaded again, it's a new file, which plays from the phone.
+  for (const id of unplayable) {
+    const at = id.indexOf(':');
+    const still = at < 0 ? saved.has(id) : (id.slice(0, at) === mine ? saved : otherServer(id.slice(0, at))?.saved)?.has(id.slice(at + 1));
+    if (!still) unplayable.delete(id);
+  }
 }
 
 // Asks the app: what it answers is its state, taken in as it comes.
@@ -126,6 +152,12 @@ export function startDownloads() {
   if (!b || started) return;
   started = true;
   b.watch(took);
+  // What's on the phone, asked at once (the account's answer says too, but
+  // takes longer): signed out, there's nothing to wait for.
+  if (app.auth?.token) {
+    b.state().then(took, () => {});
+    setTimeout(nowKnown, ANSWER_WAIT);
+  } else nowKnown();
   if (downloadsHere()) sendAccount();
   on('source', () => {
     // (Another server's at once: what's this one's, and what's another's.)

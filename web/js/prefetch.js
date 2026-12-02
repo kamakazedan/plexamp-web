@@ -35,6 +35,7 @@
 import { app, on } from './state.js';
 import { playbackId, canPlayHlsNatively } from './plex.js';
 import { debugLog, debugOn, megabytes, seconds } from './debug.js';
+import { downloadsKnown } from './downloads.js';
 
 export const LOAD_AHEAD_MAX = 10; // tracks
 export const KEEP_PLAYED_MAX = 5; // tracks
@@ -134,10 +135,12 @@ export class Prefetcher {
     return Math.max(0, Math.min(KEEP_PLAYED_MAX, Math.round(Number(app.settings.keepPlayed) || 0)));
   }
 
-  // Whether anything's kept here (playing on this device, signed in).
+  // Whether anything's kept here (playing on this device, signed in). Not
+  // in the Android app till it's said what's on the phone: what's there
+  // isn't loaded from the server meanwhile (see downloads.js).
   get here() {
     const p = this.player;
-    return !p.cast && !p.routed && !!app.server && !!app.auth?.token && p.index >= 0;
+    return !p.cast && !p.routed && !!app.server && !!app.auth?.token && p.index >= 0 && downloadsKnown();
   }
 
   // The tracks to have ready, the next first: of the next tracks, those
