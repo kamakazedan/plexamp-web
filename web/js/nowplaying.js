@@ -302,7 +302,8 @@ export function initPlayerBar(root) {
   });
   // (Saying why, where the server said no: a file that isn't there any more,
   // or refused, a sign-in it doesn't take any more with where to sign in
-  // again: see player.js couldntPlayHere.)
+  // again: see player.js couldntPlayHere. Or that there's no connection, for
+  // a track that can't play from the phone: see moveOnFrom.)
   player.addEventListener('playerror', (e) => {
     const { track, remote, why } = e.detail;
     if (remote) {
@@ -310,7 +311,8 @@ export function initPlayerBar(root) {
       return;
     }
     const skipping = player.nextIndex() !== -1 ? ' Skipping.' : '';
-    if (why === 'gone') toast(`Can’t play “${track.title}”: it’s not on the server any more.${skipping}`);
+    if (why === 'offline') toast(`No connection, so “${track.title}” can’t play now.${skipping}`);
+    else if (why === 'gone') toast(`Can’t play “${track.title}”: it’s not on the server any more.${skipping}`);
     else if (why === 'refused') toast(`Can’t play “${track.title}”: the server refused it.${skipping}`);
     else if (why === 'signed-out') {
       toast(`Can’t play “${track.title}”: Plex didn’t accept your sign-in.${skipping}`, {
