@@ -19,6 +19,35 @@ you're running is shown in **Settings › About**.
   offline) plays out the same way rather than being faded blind.
   **Always** still fades every track.
 
+## 0.41.4 - 2026-12-02
+
+### Fixed
+
+- **Downloads used mobile data in the Android app.** A track played just as
+  the app opened (by a car's Bluetooth, say) could come from your server
+  before the player had heard from the app what's on the phone, and the
+  next track with it, each streamed to the end over mobile data (where a
+  weak signal can make it stutter, too). Now the player waits a moment for
+  the app and plays them from the phone. A track that's already
+  coming from the server carries on from the phone, from where it was, as
+  soon as it's known to be there (or **Play downloads** is set to
+  **Always**), and nothing's loaded ahead from the server till then.
+- **Downloaded tracks stopped a few seconds in, and the Android app
+  deleted them.** A download that stopped playing from the phone (as the
+  next track did, a few seconds in, with the app before 0.3.2) was reported
+  as broken, and the app deleted it; offline, nothing played till you
+  pressed Next. Now the player loads it from the phone again, from where it
+  got to. Only if it still won't play does it come from the server this
+  time, and the app (from 0.3.2) checks the file, downloading it again only
+  if it's damaged: it's never deleted for this. An older app isn't told.
+- **Silence offline.** With no connection, a track that can't play from
+  the phone (one that isn't downloaded, say) waited in silence for the
+  connection till you pressed Next. Now the next track that's on the phone
+  plays, and the player says why.
+- **A download that once wouldn't play** (a damaged file, say) played from
+  the server for as long as the app stayed open, even after it was
+  downloaded again. Now it plays from the phone again once it's back.
+
 ## 0.41.3 - 2026-11-27
 
 ### Fixed

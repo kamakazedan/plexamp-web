@@ -127,13 +127,21 @@ test('the page gives the app what it keeps downloads up to date with, and has it
   assert.match(read('web/js/state.js'), /function leave\([^)]*\)\s*\{[^}]*?emit\(\s*['"]signing-out['"]\s*\)/, why("'signing-out', as someone signs out or switches", 'DownloadBridge.kt, by way of js/downloads.js'));
 });
 
+test("a download that won't play is never the app's to delete", () => {
+  const downloads = read('web/js/downloads.js');
+  // (An app from before 0.3.2 deleted a track's file, told it was bad: the
+  // player looks for recheck, which only looks at it, and asks nothing else.)
+  assert.doesNotMatch(downloads, /\.bad\(/, why('nothing ever told downloads.bad(track), which an app before 0.3.2 took as: delete it', 'DownloadBridge.kt'));
+  assert.match(downloads, /typeof\s+\w+\?\.recheck\s*===\s*['"]function['"]/, why('downloads.recheck looked for before it is asked (from 0.3.2)', 'DownloadBridge.kt'));
+});
+
 test("each server's downloads are asked for as that server's", () => {
   const downloads = read('web/js/downloads.js');
   assert.match(downloads, /\.account\(\{[^}]*\bserverName:/, why("the server's name, given with downloads.account({ serverName })", 'DownloadBridge.kt, which names its downloads after it'));
   for (const op of ['add', 'remove']) {
     assert.match(downloads, new RegExp(`ask\\(\\s*['"]${op}['"],[^\\n]*,\\s*(server|app\\.source\\?\\.serverId)\\)`), why(`downloads.${op}(playlist, server)`, 'DownloadBridge.kt, which takes it from that server'));
   }
-  assert.match(downloads, /\.bad\([^)]*\bserverId\b/, why('downloads.bad(track, server)', 'DownloadBridge.kt'));
+  assert.match(downloads, /\.recheck\([^)]*\bserverId\b/, why('downloads.recheck(track, server)', 'DownloadBridge.kt'));
   assert.match(downloads, /\.trackUrl\([^\n]*,\s*track\.server\)/, why("another server's track asked for with its server", 'DownloadServer.kt'));
   assert.match(
     downloads,
