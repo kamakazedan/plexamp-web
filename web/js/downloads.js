@@ -127,8 +127,9 @@ function sort() {
       saved: new Set((o.tracks || []).map(String)),
       syncedAt: o.syncedAt || 0,
     }));
-  // One that wouldn't play, and the app has let go of since: once it's
-  // downloaded again, it's a new file, which plays from the phone.
+  // One that wouldn't play, and the app has let go of since (or plays from
+  // the server till it's downloaded again, as it isn't as it was downloaded):
+  // once it's back, it's a new file, which plays from the phone.
   for (const id of unplayable) {
     const at = id.indexOf(':');
     const still = at < 0 ? saved.has(id) : (id.slice(0, at) === mine ? saved : otherServer(id.slice(0, at))?.saved)?.has(id.slice(at + 1));
@@ -302,8 +303,13 @@ export function localUrl(track) {
 
 export const isLocal = (url) => typeof url === 'string' && url.includes('/__plexamp-web-android/downloads/');
 
-// A downloaded track that didn't play from the phone (damaged, say): from
-// the server instead, this time, and the app downloads it again.
+// A downloaded track that didn't play from the phone, tried again (see
+// player.js phoneFailed): from the server instead, this time. The app
+// (from 0.3.2) is asked to look at its file: it downloads it again where it
+// isn't as it was downloaded (keeping the one it has till then), and never
+// deletes it for this. An app from before isn't told: it deleted the file
+// (`bad`), though it was nearly always the playing that failed, not the
+// file (see docs/android-app.md).
 export function notPlayable(track) {
   const id = String(track.id);
   unplayable.add(id);
@@ -312,11 +318,10 @@ export function notPlayable(track) {
     debugLog('downloads', `“${track.title}” (another server’s) didn’t play from the phone: skipped`, 'warn');
     return;
   }
-  debugLog('downloads', `“${track.title}” didn’t play from the phone: from the server, and downloaded again`, 'warn');
-  bridge()
-    ?.bad(id, app.source?.serverId)
-    .then(took)
-    .catch(() => {});
+  const b = bridge();
+  const looks = typeof b?.recheck === 'function';
+  debugLog('downloads', `“${track.title}” didn’t play from the phone: from the server this time${looks ? ', and the app looks at its file' : ''}`, 'warn');
+  if (looks) b.recheck(id, app.source?.serverId).then(took).catch(() => {});
 }
 
 // Where an album's cover is on the phone (downloaded with its tracks), by

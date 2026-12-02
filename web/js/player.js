@@ -18,7 +18,7 @@ import { loudnessOf, audibleSpan, followsOnAlbum, canFade } from './transitions.
 import { Prefetcher, cachedLoader, recordingLoader, LONG_FORM_MS } from './prefetch.js';
 import { connection, connectionLost, connectionBack, serverAnswers } from './connection.js';
 import { keepPlayed, flush } from './outbox.js';
-import { downloads, downloadsKnown, whenDownloadsKnown, localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl } from './downloads.js';
+import { downloads, downloadsKnown, whenDownloadsKnown, keepsDownloads, localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl } from './downloads.js';
 
 // (Tracks at least this long count as long-form: see prefetch.js, which
 // this module imports, so it's kept there.)
@@ -148,6 +148,14 @@ const DROP_WAIT = { firstMs: 2000, mostMs: 30000 };
 // A track waiting for the connection (see holdFor): asked for again this
 // long after (ms), and twice as long each time after, up to `mostMs`.
 const HOLD_ASK = { firstMs: 2500, mostMs: 30000 };
+// ...and, with the connection gone, after this long (ms), the next track
+// that's on the phone plays instead (at once, where the connection was gone
+// already: see moveOnFrom).
+const HOLD_MOVE_ON_MS = 8000;
+// A download that stopped playing from the phone (see phoneFailed): loaded
+// from there again, from where it got to, this many times (counted afresh
+// once it's played on DROPS_FORGOTTEN_S seconds since).
+const PHONE_TRIES = 2;
 const RESCUE_TRIES = 3;
 const RESCUE_PROGRESS = 20;
 const RESCUE_WAITS = [250, 3000, 6000];
@@ -451,6 +459,7 @@ class Player extends EventTarget {
     this.rescueOnline = null;
     this.rescueGo = null;
     this.drops = null; // { qid, n, at }: how many times the connection to a track's stream has dropped (see dropped)
+    this.phoneTries = null; // { qid, n, at }: how many times a download has stopped playing from the phone (see phoneFailed)
     this.asIs = null; // the track whose file has played as it is here (see couldntPlay)
     this.fileFails = null; // { qid, n }: how many times the server failed a track's file, asked for it (see couldntPlay)
     // A file that didn't play as it came has played read in full (see
@@ -835,6 +844,7 @@ class Player extends EventTarget {
     if (!resume) {
       this.rescue = null;
       this.drops = null;
+      this.phoneTries = null;
       this.fileFails = null;
       this.stallRetry = null;
     }
@@ -1897,13 +1907,9 @@ class Player extends EventTarget {
       `couldn’t play “${track.title}” (${track.codec || 'unknown format'}, ${this.deck.local ? 'downloaded to the phone' : this.transcoding ? 'converted by the server' : 'original file'}): ${err?.message || (media ? `media error ${media.code}${media.message ? `, ${media.message}` : ''}` : 'stream error')}`,
       'warn',
     );
-    // A download that didn't play from the phone (damaged, say): from the
-    // server instead, from where it got to (the app downloads it again).
-    // Another server's can't be had from this one: it's skipped.
+    // A download that stopped playing from the phone: see phoneFailed.
     if (this.deck.local) {
-      notPlayable(track);
-      if (phoneOnly(track)) return this.couldntPlayHere(track, err);
-      this.load(this.index, { autoplay: this.loadAutoplay || this.state === 'playing', startAt: this.restartAt(track, this.time), reportPrev: false, resume: true });
+      this.phoneFailed(track, err);
       return;
     }
     // Playing through AirPlay or Cast: the server's temporary token may be
@@ -1926,6 +1932,38 @@ class Player extends EventTarget {
       return;
     }
     this.couldntPlay(track, err, media);
+  }
+
+  // A download that stopped playing from the phone. Nearly always it's the
+  // playing that failed, not the file (an app from before 0.3.2 answered
+  // the rest of a track, asked for part-way, from the wrong part of it): it's
+  // loaded from the phone again, from where it got to (PHONE_TRIES times).
+  // Only then does it play from the server instead, from there, this time
+  // (see notPlayable: nothing on the phone goes for it), or, with the server
+  // out of reach (or another server's, which can't be had from this one),
+  // the next track plays, rather than this one waiting in silence.
+  phoneFailed(track, err) {
+    const at = this.time;
+    const autoplay = this.loadAutoplay || this.state === 'playing';
+    const recent = this.phoneTries?.qid === track.qid && at - this.phoneTries.at < DROPS_FORGOTTEN_S;
+    const n = (recent ? this.phoneTries.n : 0) + 1;
+    this.phoneTries = { qid: track.qid, n, at };
+    if (n <= PHONE_TRIES) {
+      debugLog('player', `“${track.title}” stopped playing from the phone at ${at.toFixed(1)} s: loaded from the phone again (${n === 1 ? 'the first time' : `${n} times now`})`, 'warn');
+      this.load(this.index, { autoplay, startAt: this.restartAt(track, at), reportPrev: false, resume: true });
+      return;
+    }
+    notPlayable(track);
+    if (phoneOnly(track)) {
+      this.couldntPlayHere(track, err, { autoplay });
+      return;
+    }
+    const token = this.loadToken;
+    serverAnswers().then((answers) => {
+      if (this.current !== track || this.loadToken !== token || this.held) return;
+      if (answers) this.load(this.index, { autoplay, startAt: this.restartAt(track, at), reportPrev: false, resume: true });
+      else this.couldntPlayHere(track, err, { refusal: 'offline', autoplay });
+    });
   }
 
   // `at`, `autoplay`: where it had got to as it failed, and whether it was
@@ -2057,7 +2095,8 @@ class Player extends EventTarget {
   // play only if this one was to (`autoplay`: one loaded paused, at the end
   // of the sleep timer's track, say, leaves the next one paused too).
   // `refusal`: the server said no to its file (see fileComes), its answer's
-  // `status` being this.
+  // `status` being this; or 'offline', a download that won't play from the
+  // phone, with the server out of reach (see phoneFailed).
   couldntPlayHere(track, err, { refusal = null, status = 0, autoplay = this.loadAutoplay || this.isPlaying } = {}) {
     this.errorsInRow += 1;
     // Why, for what's said (nowplaying.js): a 401 to the account's own
@@ -2214,10 +2253,12 @@ class Player extends EventTarget {
   // finds the connection's back (connection.js), and every so often anyway
   // (a phone that loses its signal doesn't always say it's offline). What's
   // loaded already, and changing to it, needs no connection: Next and the
-  // rest still work meanwhile. `gone`: false for a stream whose connection
-  // keeps dropping, the server answering otherwise (see couldntPlay): it
-  // waits `delay` ms, then loads again (as it was: `transcode`), as long as
-  // the server answers then.
+  // rest still work meanwhile. In the Android app, once the connection's
+  // been gone a while, the next track that's on the phone plays instead,
+  // rather than this one waiting in silence (see moveOnFrom). `gone`: false
+  // for a stream whose connection keeps dropping, the server answering
+  // otherwise (see couldntPlay): it waits `delay` ms, then loads again (as
+  // it was: `transcode`), as long as the server answers then.
   holdFor(track, at, autoplay, { delay = HOLD_ASK.firstMs, gone = true, transcode = false } = {}) {
     this.cancelHold();
     // Downloaded to the phone: from there, at once (see sourceFor).
@@ -2227,8 +2268,10 @@ class Player extends EventTarget {
       this.load(this.index, { autoplay, startAt: at, reportPrev: false, resume: true });
       return;
     }
+    // (Gone already as it was loaded: on to one on the phone at once.)
+    const goneAlready = connection.lost;
     const qid = track.qid;
-    const hold = { qid, at, gone, tries: 0, timer: 0 };
+    const hold = { qid, at, gone, tries: 0, timer: 0, moveOn: 0 };
     this.held = hold;
     this.loadAutoplay = autoplay;
     this.setState(autoplay ? 'loading' : 'paused');
@@ -2240,6 +2283,13 @@ class Player extends EventTarget {
     }
     // (Not once another device or a Plex player plays: that's theirs.)
     const still = () => this.held === hold && this.current?.qid === qid && !this.cast && !this.remote;
+    const moveOnLater = (wait) => {
+      if (hold.moveOn || !keepsDownloads()) return;
+      hold.moveOn = setTimeout(() => {
+        if (still() && this.loadAutoplay && this.state !== 'paused') this.moveOnFrom(track);
+      }, wait);
+    };
+    if (gone) moveOnLater(goneAlready ? 0 : HOLD_MOVE_ON_MS);
     hold.again = async () => {
       if (!still() || hold.asking) return;
       clearTimeout(hold.timer);
@@ -2253,6 +2303,7 @@ class Player extends EventTarget {
         if (!hold.gone) {
           hold.gone = true;
           connectionLost();
+          moveOnLater(HOLD_MOVE_ON_MS);
         }
         hold.tries += 1;
         hold.timer = setTimeout(hold.again, Math.min(HOLD_ASK.mostMs, HOLD_ASK.firstMs * 2 ** hold.tries));
@@ -2273,9 +2324,32 @@ class Player extends EventTarget {
     const hold = this.held;
     if (!hold) return;
     clearTimeout(hold.timer);
+    clearTimeout(hold.moveOn);
     window.removeEventListener('online', hold.again);
     connection.removeEventListener('back', hold.again);
     this.held = null;
+  }
+
+  // The connection gone, and `track`, waiting for it (see holdFor), can't
+  // play from the phone (it isn't downloaded, say): the next track in the
+  // queue that can plays instead, saying so (the ones between can't either).
+  // With none, it waits as it was.
+  moveOnFrom(track) {
+    const n = this.queue.length;
+    for (let step = 1; step < n; step++) {
+      let i = this.index + step;
+      if (i >= n) {
+        if (this.repeat !== 'all') break;
+        i -= n;
+      }
+      const next = this.queue[i];
+      if (!playableHere(next)) continue;
+      debugLog('player', `the connection’s gone, and “${track.title}” can’t play from the phone: on to “${next.title}”, which can`, 'warn');
+      this.emit('playerror', { track, err: null, why: 'offline' });
+      this.load(i);
+      return;
+    }
+    debugLog('player', `the connection’s gone, and nothing after “${track.title}” is on the phone: it waits for the connection`, 'warn');
   }
 
   // A stream that stopped short (see onStreamError): once it's played to

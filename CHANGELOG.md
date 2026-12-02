@@ -16,6 +16,18 @@ you're running is shown in **Settings › About**.
   coming from the server carries on from the phone, from where it was, as
   soon as it's known to be there (or **Play downloads** is set to
   **Always**), and nothing's loaded ahead from the server till then.
+- **Downloaded tracks stopped a few seconds in, and the Android app
+  deleted them.** A download that stopped playing from the phone (as the
+  next track did, a few seconds in, with the app before 0.3.2) was reported
+  as broken, and the app deleted it; offline, nothing played till you
+  pressed Next. Now the player loads it from the phone again, from where it
+  got to. Only if it still won't play does it come from the server this
+  time, and the app (from 0.3.2) checks the file, downloading it again only
+  if it's damaged: it's never deleted for this. An older app isn't told.
+- **Silence offline.** With no connection, a track that can't play from
+  the phone (one that isn't downloaded, say) waited in silence for the
+  connection till you pressed Next. Now the next track that's on the phone
+  plays, and the player says why.
 - **A download that once wouldn't play** (a damaged file, say) played from
   the server for as long as the app stayed open, even after it was
   downloaded again. Now it plays from the phone again once it's back.
