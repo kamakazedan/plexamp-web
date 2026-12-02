@@ -36,7 +36,7 @@ Live notifications are sent over a WebSocket (/:/websockets/notifications)
 and an event stream (/:/eventsource/notifications), like a real server. For
 testing, these endpoints need no token:
 
-    /__mock/config?ws=0|1&sse=0|1|silent&ping=SECONDS&open=0|1&delay=MS&loved=smart|none&nearest=N&copy=0|1&quiet=ID,...&stall=ID&bytes=N
+    /__mock/config?ws=0|1&sse=0|1|silent&ping=SECONDS&open=0|1&delay=MS&loved=smart|none&nearest=N&copy=0|1&quiet=ID,...&cold=ID,...&stall=ID&bytes=N
         ws=0 refuses WebSockets (as a blocking proxy would), sse=0 refuses the
         event stream, sse=silent accepts it but never sends anything; open=1
         accepts any token; delay=MS slows library listings down; loved=smart
@@ -48,6 +48,8 @@ testing, these endpoints need no token:
         library with two editions has), copy=0 takes it away; quiet=ID,...
         gives those tracks a quiet ending in their loudness analysis (the
         last 8 seconds about 23 dB down, a beat still ticking), quiet= none;
+        cold=ID,... gives those a cold ending instead of their fade-out (loud
+        to the last, as a song that ends with a bang), cold= none;
         hidden=ID,... keeps those tracks from the friends (as if they were in
         a library not shared with them): not added to their playlists, not
         listed in them, not found by id. hidden= none; stall=ID&bytes=N: the
@@ -154,7 +156,8 @@ protocol, and listed among Dan's devices on plex.tv as "Living Room".
 
 Every track is a 20-second tune. Some end with 6 seconds of silence, some
 start with 3, and their loudness analysis says so, the way a real server's
-would.
+would. Its music fades out over its last 5 seconds (as the loudness
+analysis has it).
 
 Artwork needs Pillow (pip install pillow); without it, covers are blank.
 
@@ -851,16 +854,21 @@ def silent_start(rk):
 SILENT_END_AT = 0.7  # of the track: the last 6 seconds are silent
 SILENT_START_TO = 0.15  # the first 3 seconds are silent
 QUIET_END_AT = 0.6  # tracks given a quiet ending (/__mock/config?quiet=): the last 8 seconds
+FADE_OUT = 0.25  # of the track: its music's last 5 seconds fade out (but where it ends cold: /__mock/config?cold=)
 
 
 def loudness_levels(stream_id, n):
     # A plausible loudness curve in dB: quiet intro, a loud body with some
-    # movement, a short breakdown and a fade-out, or silence where the
-    # track's audio is silent. A quiet ending is about 23 dB under the rest,
-    # with a louder beat every second.
+    # movement, a short breakdown and a fade-out (25 dB, over the music's
+    # last 5 seconds), or silence where the track's audio is silent. A quiet
+    # ending is about 23 dB under the rest, with a louder beat every second,
+    # and fades away in its last second. A cold ending stays loud to the
+    # last.
     rnd = random.Random(stream_id)
     rk = stream_id // 10
     quiet_end = str(rk) in MOCK['quiet']
+    cold = str(rk) in MOCK['cold']
+    stop = SILENT_END_AT if silent_end(rk) else 1  # where its music ends
     out = []
     for i in range(n):
         f = i / max(1, n - 1)
@@ -871,8 +879,10 @@ def loudness_levels(stream_id, n):
             base = -48
         if quiet_end and f >= QUIET_END_AT:
             base = -24 if i % 8 == 0 else -34 - 2 * rnd.random()
-        if f > 0.94:
-            base -= 30 * (f - 0.94) / 0.06
+            if f > 0.94:
+                base -= 30 * (f - 0.94) / 0.06
+        elif not cold and f > stop - FADE_OUT:
+            base = -12 - 25 * (f - (stop - FADE_OUT)) / FADE_OUT - rnd.random()
         if (silent_end(rk) and f >= SILENT_END_AT) or (silent_start(rk) and f < SILENT_START_TO):
             base = -120
         out.append({'v': round(base, 2)})
@@ -1223,7 +1233,7 @@ def hls_playlist(seconds):
 # ---------------------------------------------------------------- notifications
 
 MOCK = {'ws': True, 'sse': 'on', 'ping': 10.0, 'open': '--open' in sys.argv, 'honour': '--honour' in sys.argv, 'tv': 'down' if '--tv-down' in sys.argv else 'up',
-        'delay': 0, 'nearest': 0, 'copy': False, 'quiet': [], 'hidden': [], 'stall': None, 'hubs': 'on', 'types': 'on', 'children': 'albums', 'mbsearch': 'on', 'mbslow': '', 'mbmerged': False,
+        'delay': 0, 'nearest': 0, 'copy': False, 'quiet': [], 'cold': [], 'hidden': [], 'stall': None, 'hubs': 'on', 'types': 'on', 'children': 'albums', 'mbsearch': 'on', 'mbslow': '', 'mbmerged': False,
         'behind': False, 'busy': False}
 EDITS = []  # albums' years, dates and genres changed (PUT /library/sections/.../all?type=9)
 MERGES = []  # artists merged (PUT /library/metadata/ID/merge?ids=...)
@@ -2230,7 +2240,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = p.strip('/').split('/')
 
         if p == '/__mock/config':
-            # (quiet= and hidden= clear those: blank values count here.)
+            # (quiet=, cold= and hidden= clear those: blank values count here.)
             q = parse_qs(u.query, keep_blank_values=True)
             if 'ws' in q:
                 MOCK['ws'] = q['ws'][0] not in ('0', 'off', 'false')
@@ -2254,6 +2264,8 @@ class Handler(BaseHTTPRequestHandler):
                 set_copy(q['copy'][0] in ('1', 'on', 'true'))
             if 'quiet' in q:
                 MOCK['quiet'] = [x for x in q['quiet'][0].split(',') if x]
+            if 'cold' in q:
+                MOCK['cold'] = [x for x in q['cold'][0].split(',') if x]
             if 'hidden' in q:
                 MOCK['hidden'] = [x for x in q['hidden'][0].split(',') if x]
             if 'nogenre' in q:

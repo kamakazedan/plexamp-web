@@ -32,6 +32,15 @@ export async function loudnessOf(track) {
 export const QUIET_ENDINGS = { soft: 15, quiet: 20, hushed: 25 };
 const QUIET_ENDING_MIN = 2;
 
+// Cold endings: music that stops while it's still loud (a band's last chord
+// cut dead, a final hit) rather than dying away. The music's loud where
+// it's within LOUD_DROP dB of the track's loud part, and an ending's cold
+// where it was loud at most COLD_TAIL seconds (or one sample) before its
+// music ends. Smart fades leave those alone: a fade over a song's last
+// seconds, as it ends with a bang, is heard (see player.js nextPlan).
+const LOUD_DROP = 10;
+const COLD_TAIL = 1;
+
 // The middle one of a sample and its neighbours: a lone louder sample (a
 // drum hit) doesn't break up a quiet stretch.
 function middleOf(v, i) {
@@ -41,12 +50,14 @@ function middleOf(v, i) {
   return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 }
 
-// Where the music starts and ends, in seconds: { start, end, quietFrom }.
-// Silence is anything well below the loud part of the track (35 dB under
-// it, and never louder than -65 dB), so a quiet piece's quiet passages still
-// count as music. Gaps under a second aren't worth skipping and are kept.
-// quietFrom: where each kind of quiet ending (QUIET_ENDINGS) starts, null
-// for the ones this track doesn't have.
+// Where the music starts and ends, in seconds: { start, end, quietFrom,
+// loudUntil, cold }. Silence is anything well below the loud part of the
+// track (35 dB under it, and never louder than -65 dB), so a quiet piece's
+// quiet passages still count as music. Gaps under a second aren't worth
+// skipping and are kept. quietFrom: where each kind of quiet ending
+// (QUIET_ENDINGS) starts, null for the ones this track doesn't have.
+// loudUntil: where the music was last loud; cold: whether it ends there,
+// with a bang (see LOUD_DROP).
 export function audibleSpan(values, durationSec) {
   if (!Array.isArray(values) || values.length < 8 || !(durationSec > 0)) return null;
   const v = values.map((x) => (Number.isFinite(x) ? x : -200));
@@ -74,7 +85,13 @@ export function audibleSpan(values, durationSec) {
     while (q > first && middleOf(v, q) <= under) q -= 1;
     quietFrom[kind] = q > first && (last - q) * step >= QUIET_ENDING_MIN ? Math.min(end, (q + 1) * step) : null;
   }
-  return { start, end, quietFrom };
+  // Back from the music's last sample to its last loud one. (Sample by
+  // sample: a final hit is loud, alone or not.)
+  let loudTo = last;
+  while (loudTo > first && v[loudTo] < loud - LOUD_DROP) loudTo -= 1;
+  const loudUntil = Math.min(end, (loudTo + 1) * step);
+  const cold = (last - loudTo) * step <= Math.max(COLD_TAIL, step);
+  return { start, end, quietFrom, loudUntil, cold };
 }
 
 // The next track on the same album, in order (the first track of the next

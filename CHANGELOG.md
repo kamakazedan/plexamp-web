@@ -3,6 +3,22 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.5 - 2026-12-02
+
+### Fixed
+
+- **Songs that end with a bang aren't faded any more.** Smart crossfade
+  faded into the next track over the last 5 seconds of every song that
+  didn't go quiet first, so a rock song's big finish was faded down under
+  the start of the next one. Now a song that's loud right to its last
+  second plays out in full, and the next one starts straight after, at
+  full volume (any silence in between is still skipped). Songs that fade
+  out still crossfade, and a last chord left ringing is faded only as it
+  dies away, not over the chord itself. A track whose ending can't be
+  known (your server hasn't analysed its loudness, or the Android app is
+  offline) plays out the same way rather than being faded blind.
+  **Always** still fades every track.
+
 ## 0.41.4 - 2026-12-02
 
 ### Fixed

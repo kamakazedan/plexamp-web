@@ -1382,13 +1382,16 @@ class Player extends EventTarget {
 
   // ---------- transitions ----------
   // How the next track takes over, worked out afresh as the end nears:
-  //   gapless  it starts as this one ends (albums, or with Crossfade off)
+  //   gapless  it starts as this one ends (albums, or with Crossfade off;
+  //            with "smart", a track that ends cold, or isn't analysed)
   //   fade     it fades in as this one fades out, ending where this one's
   //            music ends ("smart" skips the silence after it, and before
-  //            the next track's music starts, and starts over a quiet
-  //            ending rather than waiting for it to play out)
-  //   cut      straight on where the music ends, for browsers that can't
-  //            fade (Safari on iPhone and iPad)
+  //            the next track's music starts, starts over a quiet ending
+  //            rather than waiting for it to play out, and never while
+  //            this one's still loud)
+  //   cut      straight on where the music ends: for browsers that can't
+  //            fade (Safari on iPhone and iPad), and with "smart", where a
+  //            track that ends cold has silence after it
   // The next track becomes the current one once the change is done, so its
   // clock then shows how much of it has played already.
   // Returns { ni, next, kind, at, fade, startAt } or null; `at` is when the
@@ -1408,17 +1411,29 @@ class Player extends EventTarget {
     if (mode === 'off' || (mode === 'smart' && followsOnAlbum(cur, next))) return gapless;
     let end = d;
     let startAt = 0;
-    let quietFrom = null;
+    let ending = null; // how this track ends, for "smart" (see transitions.js audibleSpan)
     if (mode === 'smart') {
-      const a = this.spans.get(cur.id);
+      ending = this.spans.get(cur.id) || null;
       const b = this.spans.get(next.id);
-      if (a) end = Math.min(d, a.end);
+      if (ending) end = Math.min(d, ending.end);
       if (b && b.start <= MAX_SKIP_IN) startAt = b.start;
-      quietFrom = a?.quietFrom?.[app.settings.quietEndings ?? 'quiet'] ?? null;
     }
+    // Straight on where this one's music ends, from where the next one's
+    // starts: the silence in between is skipped.
+    const straight = end < d - 1 || startAt ? { ni, next, kind: 'cut', at: end, startAt } : gapless;
     // Without a fade, a quiet ending plays out: cutting it off part-way
     // would be heard.
-    if (!canFade) return end < d - 1 || startAt ? { ni, next, kind: 'cut', at: end, startAt } : gapless;
+    if (!canFade) return straight;
+    // "Smart" fades only where the music dies away. A track that ends cold
+    // (loud to the last, as a song that ends with a bang), or whose ending
+    // isn't known (no loudness analysis), plays out, and the next starts
+    // straight after at full volume: a fade over its last seconds is heard.
+    // (With nothing to skip after it, the next starts as it ends, from where
+    // its own music starts.)
+    if (mode === 'smart' && (!ending || ending.cold)) {
+      return end >= d - 1 && startAt ? { ni, next, kind: 'gapless', at: Math.max(0, d - GAPLESS_LEAD), startAt } : straight;
+    }
+    const quietFrom = ending?.quietFrom?.[app.settings.quietEndings ?? 'quiet'] ?? null;
     const nextLen = (next.duration || 0) / 1000 || Infinity;
     const set = Math.max(0.5, Math.min(Number(app.settings.fadeLength) || 5, end / 3, nextLen / 3));
     let at = end - set;
@@ -1430,7 +1445,13 @@ class Player extends EventTarget {
     // silent (smartFade): its own length, not Crossfade length.
     if (quietFrom != null) {
       at = Math.min(Math.max(quietFrom, end - MAX_QUIET_LEAD, end / 2), end - Math.min(set, SMART_FADE_MIN));
-      fade = Math.max(0.5, Math.min(smartFade(this.spans.get(cur.id), at, end, set), nextLen / 3));
+      fade = Math.max(0.5, Math.min(smartFade(ending, at, end, set), nextLen / 3));
+    } else if (ending?.loudUntil > at) {
+      // Loud until less than Crossfade length before its music ends (its
+      // last chord ringing out, say): the fade starts as that dies away, not
+      // over it, and lasts until the music ends.
+      at = ending.loudUntil;
+      fade = Math.max(0.5, Math.min(end - at, nextLen / 3));
     }
     return { ni, next, kind: 'fade', at: Math.max(0, at), fade, startAt };
   }
