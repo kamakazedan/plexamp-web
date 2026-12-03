@@ -3,6 +3,16 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.8 - 2026-12-03
+
+### Fixed
+
+- **The word "null" on screen in the Android app.** **Settings › About**
+  showed "null" beside **Check for updates** when there was no newer app,
+  and **Settings › Downloads** showed "nullnull" above what downloads use
+  when the phone couldn't say how much space it has. Now only the button,
+  and only what downloads use, are shown.
+
 ## 0.41.7 - 2026-12-03
 
 ### Fixed

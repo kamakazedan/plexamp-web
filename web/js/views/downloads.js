@@ -394,17 +394,21 @@ export async function downloadsView({ el, onDispose }) {
 function paintSpace(box, st) {
   const { free = 0, total = 0, used = 0 } = st.storage || {};
   const share = (n) => `${Math.max(0, Math.min(100, (n / total) * 100)).toFixed(2)}%`;
+  // (The phone's space not known: what downloads use, only. Not a null, which
+  // replaceChildren() would show as the word "null".)
   box.replaceChildren(
-    total > 0 ? h('div.dl-free', null, `${bytesText(free)} of ${bytesText(total)} available`) : null,
-    total > 0
-      ? h(
-          'div.dl-bar',
-          { 'aria-hidden': 'true' },
-          h('span.dl-bar-mine', { style: { width: share(used) } }),
-          h('span.dl-bar-other', { style: { width: share(Math.max(0, total - free - used)) } }),
-        )
-      : null,
-    h('div.dl-used', null, h('span.dl-key'), `Downloads use ${bytesText(used)}`),
+    ...[
+      total > 0 ? h('div.dl-free', null, `${bytesText(free)} of ${bytesText(total)} available`) : null,
+      total > 0
+        ? h(
+            'div.dl-bar',
+            { 'aria-hidden': 'true' },
+            h('span.dl-bar-mine', { style: { width: share(used) } }),
+            h('span.dl-bar-other', { style: { width: share(Math.max(0, total - free - used)) } }),
+          )
+        : null,
+      h('div.dl-used', null, h('span.dl-key'), `Downloads use ${bytesText(used)}`),
+    ].filter(Boolean),
   );
 }
 
