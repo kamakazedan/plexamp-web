@@ -911,14 +911,18 @@ const hostOf = (uri) => {
   }
 };
 
-// The Test connection answer, when there's no answer: through this
-// container, whether it's the container or the server behind it.
+// The Test connection answer, when there's no answer: that this device is
+// offline, or, through this container, whether it's the container or the
+// server behind it. (What's asked of the container is its service, not one
+// of its files: the Android app has those on the phone, so they'd answer
+// with no connection at all.)
 async function noAnswer(err, took, src, timeout) {
   const proxyError = src.kind === 'proxy' && [502, 503, 504].includes(err?.status);
   if (!err?.network && !proxyError) return describeError(err);
+  if (navigator.onLine === false) return 'You’re offline.';
   const waited = took >= timeout - 100;
   if (src.kind !== 'proxy') return waited ? `No answer from ${src.serverName} within ${timeout / 1000} seconds.` : `${src.serverName} didn’t answer. Check it’s on and this device can reach it.`;
-  const container = await fetch('config.js', { cache: 'no-store', credentials: 'omit' })
+  const container = await fetch('api/health', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000) })
     .then((r) => r.ok)
     .catch(() => false);
   if (!container) return 'Plexamp-web didn’t answer either. Check this device’s connection.';
@@ -944,8 +948,11 @@ function debugView({ el, onDispose }) {
     } catch {
       srv = null;
     }
-    if (!srv || app.source !== src) return;
-    routes.hidden = false;
+    if (app.source !== src) return;
+    // (None without plex.tv's list, offline say: not the last test's routes,
+    // as if they were this one's.)
+    routes.hidden = !srv;
+    if (!srv) return;
     routeList.replaceChildren(spinner('Trying each route'));
     const prefer = app.settings.route;
     const tried = (await probeConnections(srv, { proxy: proxyUri(), timeout: 6000 })).sort((a, b) => routeRank(a.kind, prefer) - routeRank(b.kind, prefer));

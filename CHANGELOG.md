@@ -16,6 +16,14 @@ you're running is shown in **Settings › About**.
   way that won't answer no longer holds up the best one once that has:
   back home, the app moves to your server's home address as soon as it
   answers.
+- **Test connection blamed your server when the phone was offline.** In
+  the Android app, **Settings › Connection** said Plexamp-web answers but
+  your server didn't answer through it, even with no connection at all:
+  the app keeps Plexamp-web's own files on the phone, and one of those was
+  what answered. Now it says you're offline, and when Plexamp-web itself
+  doesn't answer (from mobile data, say), it says that. And a test that
+  can't try the routes no longer shows the last test's as if they were
+  its own.
 
 ## 0.41.8 - 2026-12-03
 

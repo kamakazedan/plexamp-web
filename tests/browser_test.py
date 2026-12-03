@@ -3741,9 +3741,41 @@ with sync_playwright() as pw:
         said = page.locator('.kv', has_text='Response time').inner_text()
         page.unroute(no_plex)
         check('routes: a test that gets no answer through this container says this container answered', 'Plexamp-web answers, but Mock Plex didn’t answer through it' in said, said)
+        # As in the Android app, which has the page's own files (config.js
+        # among them) on the phone, so they answer with no connection at
+        # all: Plex doesn't answer through this container, and the
+        # container takes the request and says nothing (as from mobile
+        # data, say), so it's the container that doesn't answer.
+        held = []
+        silent = re.compile(re.escape(APP.rstrip('/')) + r'/(pms/identity|api/health)')
+        page.route(silent, lambda route: held.append(route) if '/api/health' in route.request.url else route.abort())
+        page.click('button:has-text("Test connection")')
+        page.wait_for_selector('.kv:has-text("Response time") .kv-v:not(:has-text("Testing"))', timeout=15000)
+        said = page.locator('.kv', has_text='Response time').inner_text()
+        page.unroute(silent)
+        for route in held:
+            try:
+                route.abort()
+            except Exception:  # noqa: BLE001 - the page gave up on it already
+                pass
+        check('routes: ...and one where this container doesn\'t answer either says so, though the page\'s own files are there',
+              'Plexamp-web didn’t answer either' in said and len(held) == 1, f'{said!r} {len(held)}')
         page.click('button:has-text("Test connection")')
         page.wait_for_selector('.kv:has-text("Response time") .kv-v:has-text(" ms")')
         check('routes: ...and the time it takes when it answers', re.search(r'\d ms', page.locator('.kv', has_text='Response time').inner_text()) is not None)
+        # Offline: it says so. (Everything fails, as it would: what this
+        # test answers itself, plex.tv and the server over the internet,
+        # would still answer otherwise.)
+        page.route(re.compile(r'.*'), lambda route: route.abort('internetdisconnected'))
+        ctx.set_offline(True)
+        page.click('button:has-text("Test connection")')
+        page.wait_for_selector('.kv:has-text("Response time") .kv-v:not(:has-text("Testing"))', timeout=15000)
+        said = page.locator('.kv', has_text='Response time').inner_text()
+        no_routes = wait_for(lambda: page.wait_for_timeout(100) or page.locator('.routes').is_hidden(), 5, 0)
+        page.locator('.kv', has_text='Response time').scroll_into_view_if_needed()
+        shot(page, 'routes-04-offline')
+        ctx.set_offline(False)
+        check('routes: ...and one made offline says it\'s offline, with no routes (not the last test\'s)', 'You’re offline.' in said and 'answer' not in said and no_routes, f'{said!r} {no_routes}')
         page.unroute_all(behavior='ignoreErrors')
         ctx.close()
 
