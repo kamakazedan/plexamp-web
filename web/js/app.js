@@ -541,6 +541,9 @@ function boot() {
     e.dataTransfer.dropEffect = 'none';
   });
   window.addEventListener('drop', (e) => files(e) && e.preventDefault());
+  // Started: what opens the page again where its files don't all arrive,
+  // or says it couldn't (boot.js), has nothing to do.
+  window.pwBoot?.started();
 }
 
 boot();

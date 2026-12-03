@@ -3,6 +3,19 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.11 - 2026-12-03
+
+### Fixed
+
+- **A blank page when the player's files don't all arrive as it opens.** In
+  a browser, a connection that drops, or a phone moving between Wi-Fi and
+  mobile data just as the player opens, could leave the page empty (or all
+  unstyled) till it was reloaded, which a player added to the home screen
+  has no button for. Now it opens again by itself once it can reach the
+  player, and where that doesn't work either, it says so, with **Try
+  again**. The Android app has the player's files on the phone, so there it
+  could only happen with a file the app hadn't saved.
+
 ## 0.41.10 - 2026-12-03
 
 ### Fixed

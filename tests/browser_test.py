@@ -139,6 +139,15 @@ def annotate(title, message):
         print(f'::error title={title}::{text}', flush=True)
 
 
+def notice(title, message):
+    """Something to know that isn't a failure: said, and in GitHub Actions a
+    warning on the run's summary page."""
+    print(f'NOTE {message}', flush=True)
+    if os.environ.get('GITHUB_ACTIONS'):
+        text = str(message).replace('%', '%25').replace('\r', ' ').replace('\n', ' ')[:900]
+        print(f'::warning title={title}::{text}', flush=True)
+
+
 # The section running, for saying where a test stopped.
 NOW = {'section': ''}
 
@@ -207,21 +216,46 @@ def shot(page, name):
 
 
 def login(page, app, token='t', app_defaults=False):
-    page.goto(app + '#/login')
+    # The page's own files that don't arrive, said: the page opens itself
+    # again where one doesn't (boot.js), and here it's opened once more if
+    # the sign-in page still isn't there. (In CI the first page's were lost,
+    # now and then, to the network changes of the containers starting.)
+    base = app.rstrip('/')
+    lost = []
+
+    def file_lost(r):
+        if r.resource_type in ('document', 'script', 'stylesheet') and r.url.startswith(base):
+            lost.append(f'{r.url[len(base):].split("?")[0] or "/"} ({r.failure})')
+
+    page.on('requestfailed', file_lost)
     try:
-        page.click('text=Use a server address and token instead')
-    except Exception:
-        # (What showed instead, for CI's summary page: the address, and what's on it.)
-        try:
-            shown = page.evaluate('() => document.body.innerText.slice(0, 400)')
-        except Exception as e:  # noqa: BLE001 - said instead
-            shown = f'(couldn\'t be read: {e})'
-        annotate('Browser tests: no sign-in page', f'{page.url}: {shown!r}')
-        try:
-            page.screenshot(path=os.path.join(OUT, 'no-sign-in-page.png'))
-        except Exception:  # noqa: BLE001 - only for looking at
-            pass
-        raise
+        page.goto(app + '#/login')
+        for tries in (1, 2):
+            try:
+                page.click('text=Use a server address and token instead')
+                break
+            except Exception:
+                # (What showed instead, for CI's summary page: the address,
+                # what's on it, and the files that didn't arrive. A failure
+                # the second time; the first, only something to know.)
+                try:
+                    shown = page.evaluate('() => document.body.innerText.slice(0, 400)')
+                except Exception as e:  # noqa: BLE001 - said instead
+                    shown = f'(couldn\'t be read: {e})'
+                said = f'{page.url}: {shown!r}; files that didn\'t arrive: {", ".join(lost[:8]) or "none"}'
+                try:
+                    page.screenshot(path=os.path.join(OUT, f'no-sign-in-page-{tries}.png'))
+                except Exception:  # noqa: BLE001 - only for looking at
+                    pass
+                if tries == 2:
+                    annotate('Browser tests: no sign-in page', said)
+                    raise
+                notice('Browser tests: no sign-in page, so it was opened again', said)
+                page.reload(wait_until='commit')
+        if lost:
+            notice('Browser tests: files that didn\'t arrive', f'{app}: {", ".join(lost[:8])}; the sign-in page showed')
+    finally:
+        page.remove_listener('requestfailed', file_lost)
     if LOGIN_URL:
         page.fill('.login-form input[type=url]', LOGIN_URL)
     # (The token's field: with an offline password, its field is a password's too.)
@@ -361,6 +395,116 @@ with sync_playwright() as pw:
     sockets = []
     page.on('websocket', lambda ws: sockets.append(ws.url))
     login(page, APP)
+
+    # ---------- boot: the page's own files not all arriving ----------
+    # Some 70 of them arrive before anything shows (js/app.js and each module
+    # it imports): one that doesn't (a dropped connection, or a change of
+    # network as the page opens) would leave the page empty. boot.js opens it
+    # again, once, and else says so, with Try again.
+    if run('boot'):
+        ui_js = re.compile(re.escape(APP.rstrip('/')) + r'/js/ui\.js(\?.*)?$')
+        sign_in = 'text=Use a server address and token instead'
+
+        def tab(ui=None, file=ui_js):
+            """A tab of its own, `file` (js/ui.js) answered by `ui` where
+            given: the tab's context, the tab, and its page loads so far."""
+            c = browser.new_context(**MOBILE)
+            p = c.new_page()
+            attach(p, 'boot')
+            loads = []
+            p.on('request', lambda r: loads.append(r.url) if r.resource_type == 'document' else None)
+            if ui:
+                p.route(file, ui)
+            return c, p, loads
+
+        c, p, loads = tab()
+        p.goto(APP + '#/login', wait_until='commit')
+        p.wait_for_selector(sign_in, timeout=15000)
+        p.wait_for_timeout(1500)
+        check('boot: a page whose files all arrive opens once', len(loads) == 1 and p.locator('#boot-failed').count() == 0, str(loads))
+        c.close()
+
+        asked = []
+
+        def lost_once(route):
+            asked.append(route.request.url)
+            if len(asked) == 1:
+                route.abort('connectionreset')
+            else:
+                route.continue_()
+
+        c, p, loads = tab(lost_once)
+        p.goto(APP + '#/login', wait_until='commit')
+        p.wait_for_selector(sign_in, timeout=15000)
+        p.wait_for_timeout(1500)
+        check('boot: a file that doesn\'t arrive as the page opens: it opens again by itself, once',
+              len(asked) == 2 and len(loads) == 2 and p.locator('#boot-failed').count() == 0, f'{len(asked)} {loads}')
+        c.close()
+
+        # (Without its stylesheet the page does start, unstyled.)
+        asked = []
+        c, p, loads = tab(lost_once, re.compile(re.escape(APP.rstrip('/')) + r'/css/app\.css(\?.*)?$'))
+        p.goto(APP + '#/login', wait_until='commit')
+        for _ in range(100):
+            if len(loads) >= 2:
+                break
+            p.wait_for_timeout(100)
+        p.wait_for_selector(sign_in, timeout=15000)
+        p.wait_for_timeout(1500)
+        bg = p.evaluate("() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()")
+        check('boot: ...and where that\'s its stylesheet, it opens again by itself, styled',
+              len(asked) == 2 and len(loads) == 2 and bg != '' and p.locator('#boot-failed').count() == 0, f'{len(asked)} {loads} {bg!r}')
+        c.close()
+
+        asked = []
+
+        def lost(route):
+            asked.append(route.request.url)
+            route.abort('connectionreset')
+
+        c, p, loads = tab(lost)
+        p.goto(APP + '#/login', wait_until='commit')
+        p.wait_for_selector('#boot-failed', timeout=15000)
+        p.wait_for_timeout(2500)
+        said = p.locator('#boot-failed').inner_text()
+        shot(p, 'boot-01-couldnt-load')
+        p.unroute(ui_js)
+        p.click('#boot-failed button:has-text("Try again")')
+        p.wait_for_selector(sign_in, timeout=15000)
+        check('boot: ...where it doesn\'t arrive then either, it says it couldn\'t load, and Try again opens it',
+              'Couldn’t load the player.' in said and len(asked) == 2 and len(loads) == 3, f'{said!r} {len(asked)} {loads}')
+        c.close()
+
+        held = []
+        c, p, loads = tab(lambda route: held.append(route))
+        p.goto(APP + '#/login', wait_until='commit')
+        t0 = time.time()
+        p.wait_for_selector('#boot-failed', timeout=30000)
+        took = time.time() - t0
+        said = p.locator('#boot-failed').inner_text()
+        held[0].continue_()
+        p.wait_for_selector(sign_in, timeout=15000)
+        p.wait_for_timeout(500)
+        check('boot: ...and where one is still on its way 20 seconds on, it says so then, and that goes once the page starts',
+              18.5 <= took < 27 and 'Couldn’t load the player.' in said and len(held) == 1 and len(loads) == 1 and p.locator('#boot-failed').count() == 0,
+              f'{took:.1f} s {said!r} {len(held)} {loads}')
+        p.unroute(ui_js)
+        c.close()
+
+        def offline_then_lost(route):
+            route.request.frame.page.context.set_offline(True)
+            route.abort('internetdisconnected')
+
+        c, p, loads = tab(offline_then_lost)
+        p.goto(APP + '#/login', wait_until='commit')
+        p.wait_for_selector('#boot-failed', timeout=20000)
+        said = p.locator('#boot-failed').inner_text()
+        p.unroute(ui_js)
+        c.set_offline(False)
+        p.wait_for_selector(sign_in, timeout=15000)
+        check('boot: ...and offline, it says so, and opens again once the connection is back',
+              'You’re offline.' in said and len(loads) == 2, f'{said!r} {loads}')
+        c.close()
 
     # ---------- core: browse and play ----------
     if run('core'):
