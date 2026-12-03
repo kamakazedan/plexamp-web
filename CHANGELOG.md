@@ -31,6 +31,16 @@ you're running is shown in **Settings › About**.
   can't be reached, and while it can't be, what's asked of it is given up
   on after 8 seconds rather than 20.
 
+## 0.41.8 - 2026-12-03
+
+### Fixed
+
+- **The word "null" on screen in the Android app.** **Settings › About**
+  showed "null" beside **Check for updates** when there was no newer app,
+  and **Settings › Downloads** showed "nullnull" above what downloads use
+  when the phone couldn't say how much space it has. Now only the button,
+  and only what downloads use, are shown.
+
 ## 0.41.7 - 2026-12-03
 
 ### Fixed
