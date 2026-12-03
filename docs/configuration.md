@@ -148,6 +148,8 @@ When you pick your server, the app tries every way to reach it at once and uses 
 3. **Over the internet**: the server's remote address (with Remote Access on in Plex), `https://` only.
 4. **Plex's relay**: the last resort, and slow.
 
+It uses a route as soon as no better one could still answer. While plex.tv says you're away from home, the server's local address gets only 1.5 seconds once another route has answered (over a VPN home it answers in that time).
+
 `PLEX_SERVER_URL` helps when the browser can't use the server's local address:
 
 - the player is served over HTTPS, but Plex's local address is plain HTTP;

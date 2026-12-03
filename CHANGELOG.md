@@ -3,6 +3,28 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.10 - 2026-12-03
+
+### Fixed
+
+- **Out of the house, your server's back a few seconds sooner.** Once
+  you'd left home, finding another way to your server waited up to 6
+  seconds for its address on your home network, which can't answer from
+  anywhere else, even after a way over the internet (or through this
+  player) had. Now, while plex.tv says you're away from home, that address
+  gets a moment (1.5 seconds) more; at home it's still waited for. And a
+  way that won't answer no longer holds up the best one once that has:
+  back home, the app moves to your server's home address as soon as it
+  answers.
+- **Test connection blamed your server when the phone was offline.** In
+  the Android app, **Settings › Connection** said Plexamp-web answers but
+  your server didn't answer through it, even with no connection at all:
+  the app keeps Plexamp-web's own files on the phone, and one of those was
+  what answered. Now it says you're offline, and when Plexamp-web itself
+  doesn't answer (from mobile data, say), it says that. And a test that
+  can't try the routes no longer shows the last test's as if they were
+  its own.
+
 ## 0.41.9 - 2026-12-03
 
 ### Fixed

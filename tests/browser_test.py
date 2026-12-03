@@ -100,6 +100,37 @@ def mock(path):
         return json.loads(r.read() or b'{}')
 
 
+def black_hole():
+    """An https:// address that takes the connection and never answers, as a
+    server's address on its home network does from anywhere else (so a
+    request there runs out its time), and what closes it."""
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(64)
+    held = []
+
+    def take():
+        while True:
+            try:
+                held.append(srv.accept()[0])
+            except OSError:
+                return
+
+    threading.Thread(target=take, daemon=True).start()
+
+    def close():
+        for s in [srv, *held]:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+    return f'https://127.0.0.1:{srv.getsockname()[1]}', close
+
+
 def annotate(title, message):
     """In GitHub Actions, a failure also becomes an annotation, shown on the
     run's summary page (and readable through the API)."""
@@ -378,6 +409,32 @@ with sync_playwright() as pw:
         check('core: ...which is why the question carries it (asked without, the mock answers as a real server would)',
               unsigned == ['refused', 'mock-server-1'], str(unsigned))
         page.remove_listener('request', to_identity)
+        # A route that won't answer doesn't hold up one that has: away from
+        # home (plex.tv says so), the server's home address, which can't
+        # answer from there, is waited for only a moment once another route
+        # has answered (the mock stands in for this container's proxy); on
+        # its network, or where plex.tv doesn't say, it's waited for to the
+        # end, as it may yet answer and it's the better route; and nothing
+        # is waited for once the best route has answered.
+        silent, close_silent = black_hole()
+        timed = js(page, """() => Promise.all([import('./js/plex.js'), import('./js/state.js')]).then(async ([p, s]) => {
+            const id = s.app.source.serverId, token = s.app.source.token;
+            const home = { uri: '%s', local: true, relay: false, protocol: 'https' };
+            const pick = async (srv) => {
+                const t0 = performance.now();
+                const c = await p.pickConnection({ id, token, owned: true, ...srv }, { proxy: '%s', timeout: 4000 });
+                return [c?.kind || null, Math.round(performance.now() - t0)];
+            };
+            return [p.AWAY_HOME_WAIT,
+                await pick({ sameNetwork: false, connections: [home] }),
+                await pick({ sameNetwork: true, connections: [home] }),
+                await pick({ connections: [home] }),
+                await pick({ connections: [{ uri: '%s', local: true, relay: false, protocol: 'http' }, { ...home, local: false }] })]; })""" % (silent, MOCK, MOCK))
+        close_silent()
+        wait, away, there, unsaid, best = timed
+        check('core: away from home, a route that answered is used a moment later, not once the home address times out; on its network (or not said) the home address is waited for; the best route is used as soon as it answers',
+              isinstance(wait, int) and away[0] == 'proxy' and wait <= away[1] < wait + 1500 and there[0] == 'proxy' and there[1] >= 3900
+              and unsaid[0] == 'proxy' and unsaid[1] >= 3900 and best[0] == 'local' and best[1] < 1500, str(timed))
 
     # ---------- ws: live updates over a WebSocket ----------
     if run('ws'):
@@ -3684,9 +3741,41 @@ with sync_playwright() as pw:
         said = page.locator('.kv', has_text='Response time').inner_text()
         page.unroute(no_plex)
         check('routes: a test that gets no answer through this container says this container answered', 'Plexamp-web answers, but Mock Plex didn’t answer through it' in said, said)
+        # As in the Android app, which has the page's own files (config.js
+        # among them) on the phone, so they answer with no connection at
+        # all: Plex doesn't answer through this container, and the
+        # container takes the request and says nothing (as from mobile
+        # data, say), so it's the container that doesn't answer.
+        held = []
+        silent = re.compile(re.escape(APP.rstrip('/')) + r'/(pms/identity|api/health)')
+        page.route(silent, lambda route: held.append(route) if '/api/health' in route.request.url else route.abort())
+        page.click('button:has-text("Test connection")')
+        page.wait_for_selector('.kv:has-text("Response time") .kv-v:not(:has-text("Testing"))', timeout=15000)
+        said = page.locator('.kv', has_text='Response time').inner_text()
+        page.unroute(silent)
+        for route in held:
+            try:
+                route.abort()
+            except Exception:  # noqa: BLE001 - the page gave up on it already
+                pass
+        check('routes: ...and one where this container doesn\'t answer either says so, though the page\'s own files are there',
+              'Plexamp-web didn’t answer either' in said and len(held) == 1, f'{said!r} {len(held)}')
         page.click('button:has-text("Test connection")')
         page.wait_for_selector('.kv:has-text("Response time") .kv-v:has-text(" ms")')
         check('routes: ...and the time it takes when it answers', re.search(r'\d ms', page.locator('.kv', has_text='Response time').inner_text()) is not None)
+        # Offline: it says so. (Everything fails, as it would: what this
+        # test answers itself, plex.tv and the server over the internet,
+        # would still answer otherwise.)
+        page.route(re.compile(r'.*'), lambda route: route.abort('internetdisconnected'))
+        ctx.set_offline(True)
+        page.click('button:has-text("Test connection")')
+        page.wait_for_selector('.kv:has-text("Response time") .kv-v:not(:has-text("Testing"))', timeout=15000)
+        said = page.locator('.kv', has_text='Response time').inner_text()
+        no_routes = wait_for(lambda: page.wait_for_timeout(100) or page.locator('.routes').is_hidden(), 5, 0)
+        page.locator('.kv', has_text='Response time').scroll_into_view_if_needed()
+        shot(page, 'routes-04-offline')
+        ctx.set_offline(False)
+        check('routes: ...and one made offline says it\'s offline, with no routes (not the last test\'s)', 'You’re offline.' in said and 'answer' not in said and no_routes, f'{said!r} {no_routes}')
         page.unroute_all(behavior='ignoreErrors')
         ctx.close()
 
