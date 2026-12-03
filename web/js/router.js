@@ -48,6 +48,11 @@ let moving = null; // a step back through the history of the app's own (Back, a 
 let whenLanded = null; // a tab, page or Back asked for while one of those is on its way: done once it's landed (see waitLanding)
 let tabAfterOverlays = null; // a tab pressed with sheets or Now Playing open: switched to once they've closed
 let onChange = () => {};
+// What a page shows (app.js): `loading`, while it's loading with nothing on
+// it yet a moment after it's opened (waiting for the server, say): {el,
+// stop}; `failed`, where it couldn't be loaded: an element.
+let hooks = { loading: null, failed: null };
+const LOADING_MS = 300;
 
 const newKey = () => `${Date.now().toString(36)}.${seq++}`;
 const hashOf = (path) => `#${path}`;
@@ -208,9 +213,10 @@ function startStacks(tab, hash, { replace = true } = {}) {
 
 // ---------- start ----------
 
-export function startRouter({ mainEl, changed }) {
+export function startRouter({ mainEl, changed, loading = null, failed = null }) {
   main = mainEl;
   onChange = changed || onChange;
+  hooks = { loading, failed };
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   window.addEventListener('popstate', onPop);
 
@@ -547,6 +553,18 @@ export function refresh() {
   render(currentKey, false);
 }
 
+// Pages that couldn't be loaded (the server out of reach, say), or are
+// still waiting for it, now it can be reached: the one on screen loaded
+// again, and those kept to go back to when they're next shown. (Not one
+// that brings itself up to date in place: see refreshQuietly.)
+export function retryFailed() {
+  for (const [k, entry] of [...cache]) {
+    if (!(entry.failed || entry.waiting) || entry.update) continue;
+    if (k === currentKey) refresh();
+    else dropEntry(k);
+  }
+}
+
 // The page on screen brought up to date: in place where its view can (its
 // onUpdate: Home's sections stay on screen, and only what's changed in them
 // changes), or else loaded again. `later`: not now (the person's busy with
@@ -728,11 +746,37 @@ async function render(k, useCache, { same = false } = {}) {
   const el = document.createElement('div');
   // Pages to read and fill in keep to a column on big screens (app.css).
   el.className = m.narrow ? 'view view-narrow' : 'view';
-  const entry = { el, hash: location.hash, disposers: [], hiders: [], size: 0, update: null, stale: false };
+  const entry = { el, hash: location.hash, disposers: [], hiders: [], size: 0, update: null, stale: false, failed: false, waiting: false };
   cache.set(k, entry);
   while (cache.size > CACHE_LIMIT) dropEntry(cache.keys().next().value);
   show(entry);
   window.scrollTo(0, 0);
+
+  // Nothing on it a moment after it's opened (waiting for the server, say):
+  // it says it's coming (with the way back), till its view puts something
+  // on it or is done.
+  let placeholder = null;
+  let watcher = null;
+  const unplace = () => {
+    clearTimeout(soon);
+    watcher?.disconnect();
+    entry.waiting = false;
+    if (!placeholder) return;
+    placeholder.stop?.();
+    placeholder.el.remove();
+    placeholder = null;
+  };
+  const soon = hooks.loading
+    ? setTimeout(() => {
+        if (entry.dropped || el.childElementCount) return;
+        placeholder = hooks.loading({ path, route: m });
+        if (!placeholder?.el) return;
+        entry.waiting = true;
+        el.append(placeholder.el);
+        watcher = new MutationObserver(() => [...el.children].some((c) => c !== placeholder?.el) && unplace());
+        watcher.observe(el, { childList: true });
+      }, LOADING_MS)
+    : 0;
 
   try {
     // onDispose: for a view's own listeners and timers, run when the page
@@ -751,12 +795,23 @@ async function render(k, useCache, { same = false } = {}) {
       onHide: (fn) => entry.hiders.push(fn),
       onUpdate: (fn) => (entry.update = fn),
     });
+    unplace();
   } catch (err) {
+    unplace();
+    // (A page let go while it was loading, refreshed, say: nothing to show.)
+    if (entry.dropped) return;
     console.error(err);
+    // (Loaded again once the server's back: see retryFailed.)
+    entry.failed = true;
     if (!el.querySelector('.error-state')) {
-      const box = document.createElement('div');
-      box.className = 'error-state';
-      box.textContent = describeError(err);
+      // (`bare`: nothing else on it, not even the way back.)
+      const retry = () => cache.get(currentKey) === entry && refresh();
+      let box = hooks.failed?.({ err, path, route: m, bare: !el.childElementCount, retry });
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'error-state';
+        box.textContent = describeError(err);
+      }
       el.append(box);
     }
   }

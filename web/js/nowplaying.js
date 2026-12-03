@@ -16,7 +16,7 @@ import { cast, openCastSheet, castLabel } from './cast.js';
 import { devices } from './devices.js';
 import { rateTrack, ratingEvents, ratingMode, isDownRating, LOVED, LOVED_TITLE } from './ratings.js';
 import { formatOf, audioStream } from './formats.js';
-import { phoneOnly } from './downloads.js';
+import { phoneOnly, coverOnPhone } from './downloads.js';
 
 const SPEEDS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const QUEUE_SHOWN = 200; // Up next shows this many tracks at most (the one playing first)
@@ -245,7 +245,8 @@ export function initPlayerBar(root) {
     const t = player.current;
     document.body.classList.toggle('no-player', !t);
     if (!t) return;
-    artBox.replaceChildren(art(t.thumb, { size: 64, fallback: 'note' }));
+    // (A downloaded track's cover from the phone: there with no connection too.)
+    artBox.replaceChildren(art(t.thumb, { size: 64, fallback: 'note', onPhone: coverOnPhone(t) }));
     artistEl.textContent = t.artist;
     titleEl.textContent = t.title;
     main.setAttribute('aria-label', `Now playing: ${t.title} by ${t.artist}. Open player.`);
@@ -872,7 +873,7 @@ function buildNowPlaying() {
       if (state.isOpen) popOverlay();
       return;
     }
-    artBox.replaceChildren(art(t.thumb, { size: 720, fallback: 'note' }));
+    artBox.replaceChildren(art(t.thumb, { size: 720, fallback: 'note', onPhone: coverOnPhone(t) }));
     artist.textContent = t.artist;
     if (t.artistId) artist.setAttribute('href', `#/artist/${t.artistId}`);
     else artist.removeAttribute('href');

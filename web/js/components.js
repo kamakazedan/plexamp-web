@@ -9,7 +9,7 @@ import { rowRating } from './ratings.js';
 import { sharedMark } from './sharing.js';
 import { selectable, startSelect } from './selection.js';
 import { watchFormat } from './formats.js';
-import { downloads, keepsDownloads, downloadedInFull, phoneOnly } from './downloads.js';
+import { downloads, keepsDownloads, downloadedInFull, downloadedCover, coverOnPhone, phoneOnly } from './downloads.js';
 
 // An album's cover, with its format over it (Settings › Experience) once
 // it's been looked up, and its menu; it can be chosen with others
@@ -63,6 +63,9 @@ export function playlistCard(m, { subtitle } = {}) {
     onPlay: () => playPlaylist(m),
     onShuffle: () => playPlaylist(m, { shuffle: true }),
     onMenu: () => playlistMenu(m),
+    // (Downloaded: its first album's cover, from the phone, where its own
+    // picture can't be had.)
+    phone: () => downloadedCover(m.ratingKey),
   });
   // Shared with friends, or by one (top left of its picture); on this phone
   // in full, in the Android app (bottom right).
@@ -184,7 +187,7 @@ export function trackRow(
   { number, position = false, album = false, subAlbum = false, showArt = false, subtitle, onPlay, queueIndex, plays, popular = false, onMenu, rating, badge = null } = {},
 ) {
   const lead = showArt
-    ? h('div.track-lead.track-art', null, art(track.thumb, { size: 48, fallback: 'note' }))
+    ? h('div.track-lead.track-art', null, art(track.thumb, { size: 48, fallback: 'note', onPhone: coverOnPhone(track) }))
     : h('div.track-lead.track-num', null, h('span.num', null, number ?? ''));
   const text = subtitle !== undefined ? subtitle : track.artist;
   const sub = subAlbum && track.album ? [text, h('span.track-sub-album', null, `${text ? ' — ' : ''}${track.album}`)] : text;

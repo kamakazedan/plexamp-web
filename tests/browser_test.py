@@ -4969,11 +4969,21 @@ with sync_playwright() as pw:
         whole = wait_for(lambda: player(page, '(() => { const el = p.audio; return el.buffered.length > 0 && el.buffered.end(el.buffered.length - 1) >= p.duration - 0.5; })()'), 20, 0.3)
         mock('/__mock/hls?reset=1')
         was = {tid: (track_meta(tid).get('viewCount', 0), track_meta(tid).get('userRating')) for tid in (first['id'], q[0])}
+        # (Scrolled down the album's page as the banner comes.)
+        js(page, '() => window.scrollTo(0, 120)')
+        row_top = "() => document.querySelectorAll('.view .track')[3]?.getBoundingClientRect().top ?? null"
+        row_was = (js(page, row_top), js(page, '() => window.scrollY'))
         ctx.set_offline(True)
         said = wait_for(lambda: page.locator('#banner:not([hidden])').count() == 1 and 'offline' in page.inner_text('#banner'), 10, 0.3)
         shot(page, 'signal-01-offline')
         check('signal: offline, the banner says so, and that what\'s loaded plays on, with plays and ratings kept',
               said and 'plays on' in page.inner_text('#banner') and 'sync when' in page.inner_text('#banner'), page.inner_text('#banner') if said else '')
+        row_now = js(page, row_top)
+        bar_clear = js(page, """() => document.querySelector('.view .back-head').getBoundingClientRect().top
+            >= document.querySelector('#banner').getBoundingClientRect().bottom - 0.5""")
+        check('signal: ...scrolled down a page, the banner moves nothing on it, and the bar at the top of the page is below it',
+              row_was[0] is not None and row_was[1] > 0 and row_now is not None and abs(row_now - row_was[0]) <= 1 and bar_clear,
+              f'{row_was} {row_now} {bar_clear}')
         # A rating, offline: shown at once, kept, and Plex hasn't it yet.
         rated = js(page, "() => Promise.all([import('./js/player.js'), import('./js/ratings.js')]).then(([{ player: p }, r]) => r.rateTrack(p.current, 6).then((x) => ({ ...x, shown: r.ratingOf(p.current) })))")
         page.wait_for_selector('.toast:has-text("once the connection")', timeout=5000)
@@ -6581,6 +6591,11 @@ with sync_playwright() as pw:
                 tell();
             };
             dl.tell = tell;
+            // (The phone on mobile data, or not, as the app says.)
+            dl.metered = (on) => {
+                st.metered = on;
+                tell();
+            };
             const ops = {
                 state() {},
                 add({ playlist, server }) {
@@ -7227,6 +7242,179 @@ with sync_playwright() as pw:
         check('downloads: ...offline, Playlists has another server\'s too', offline_theirs == ['From Work'], offline_theirs)
         check('downloads: ...and one is removed from its page, as that server\'s',
               theirs_offers == ['Remove download'] and dl_asked('remove') == [{'playlist': ROAD, 'server': OTHER}], f'{theirs_offers} {dl_asked("remove")}')
+
+        # Your server out of reach as a phone that's left the Wi-Fi has it:
+        # its requests aren't refused, they're never answered (and the phone
+        # isn't told). Nothing's left blank or grey meanwhile: Home has what's
+        # on the phone first, and a downloaded playlist opens as it was
+        # downloaded, each in a few seconds, with their covers from the
+        # phone; a page that needs the server says it's loading, with the way
+        # back, and once the server's known to be out of reach, that it can't
+        # be reached; any other picture shows its icon. Once it's back, it's
+        # all the server's again.
+        def covers_from_phone(sel):
+            return dpage.evaluate("""(sel) => [...document.querySelectorAll(sel)].map((a) => {
+                const img = a.querySelector(':scope > img');
+                return a.classList.contains('loaded') && !!img && img.naturalWidth > 0 && img.src.includes('/__plexamp-web-android/downloads/cover?');
+            })""", sel)
+
+        # (Pictures on screen neither shown nor showing their icon: grey squares.)
+        def grey():
+            return dpage.evaluate("""() => [...document.querySelectorAll('.view .art, #player-bar .art')].filter((a) => {
+                const r = a.getBoundingClientRect();
+                return r.width > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+            }).filter((a) => !a.classList.contains('waiting') && !a.classList.contains('missing')
+                && !(a.classList.contains('loaded') && a.querySelector(':scope > img')?.naturalWidth > 0)).length""")
+
+        # (What's at the top of the page, below the banner, not under it.)
+        def clear_of_banner(sel):
+            return dpage.evaluate("""(sel) => {
+                const b = document.querySelector('#banner:not([hidden])'), el = document.querySelector(sel);
+                return !!b && !!el && el.getBoundingClientRect().top >= b.getBoundingClientRect().bottom - 0.5;
+            }""", sel)
+
+        hung = []
+        lose = "() => import('./js/connection.js').then((m) => m.connectionLost())"
+        # Home as it was (online), kept to go back to: its pictures let go.
+        dpage.goto(APP + '#/')
+        dpage.wait_for_selector('section[data-section=recentPlaylists] .card .art.loaded')
+        dpage.goto(APP + '#/settings')
+        dpage.wait_for_selector('a.row:has-text("Downloads")')
+        ctx.route(server, lambda route: hung.append(route))
+        dpage.evaluate(lose)
+        dpage.go_back()
+        dpage.wait_for_selector('section.on-phone .card')
+        wait_for(lambda: grey() == 0, 6, 0.3)
+        kept_home = (grey(), dpage.evaluate("() => document.querySelector('.view > section.block')?.classList.contains('on-phone')"),
+                     covers_from_phone('section.on-phone .art'), clear_of_banner('.view .page-head .page-title'))
+        shot(dpage, 'downloads-12-home-out-of-reach')
+        check('downloads: with the server out of reach, Home has what\'s on the phone first, its covers from the phone, and no picture left grey',
+              kept_home[:3] == (0, True, [True, True]), str(kept_home))
+        check('downloads: ...and the banner saying so doesn\'t cover the top of the page', kept_home[3], str(kept_home))
+
+        # Opened afresh with the server silent, not yet known to be out of
+        # reach: a page that needs the server says it's loading, with the
+        # way back (not blank); once it's known to be out of reach, says so.
+        album_id = str(mock('/library/sections/1/all?type=9&sort=titleSort&X-Plex-Token=t')['MediaContainer']['Metadata'][0]['ratingKey'])
+        dpage.evaluate(connection_back)
+        dpage.goto(APP + f'#/album/{album_id}')
+        dpage.reload()
+        dpage.wait_for_selector('.view .page-loading .spinner', timeout=3000)
+        waiting = (dpage.locator('.view .page-loading .back-head button[aria-label="Back"]').count(), dpage.locator('.view .hero-album').count())
+        dpage.evaluate(lose)
+        dpage.wait_for_selector('.view .page-loading .error-state', timeout=3000)
+        said = dpage.locator('.view .page-loading .error-state').inner_text()
+        back_clear = clear_of_banner('.view .back-head button[aria-label="Back"]')
+        shot(dpage, 'downloads-13-page-out-of-reach')
+        check('downloads: ...a page that needs the server says it\'s loading, with the way back, not blank; then, known to be out of reach, says so',
+              waiting == (1, 0) and 'Can\'t reach your Plex server' in said, f'{waiting} {said!r}')
+        check('downloads: ...its way back below the banner, not under it', back_clear)
+
+        # ...Home has what's on the phone within a few seconds, and a
+        # downloaded playlist opens as it was downloaded, each with its
+        # covers from the phone, and plays, its cover from the phone.
+        dpage.evaluate(connection_back)
+        dpage.goto(APP + '#/')
+        dpage.reload()
+        started = time.time()
+        dpage.wait_for_selector('section.on-phone .card', timeout=10000)
+        home_after = time.time() - started
+        wait_for(lambda: covers_from_phone('section.on-phone .art') == [True, True], 5, 0.2)
+        silent_home = (sorted(dpage.locator('section.on-phone .card-title').all_inner_texts()), covers_from_phone('section.on-phone .art'))
+        # (And the track it was left on, in the mini player, a downloaded
+        # one: its cover from the phone too, though what's on the phone was
+        # only known after it was shown.)
+        wait_for(lambda: covers_from_phone('#player-bar .art') == [True], 5, 0.2)
+        left_on = (covers_from_phone('#player-bar .art'),
+                   js(dpage, "() => Promise.all([import('./js/player.js'), import('./js/downloads.js')]).then(([{ player: p }, d]) => d.coverOnPhone(p.current))"))
+        shot(dpage, 'downloads-14-home-server-silent')
+        check('downloads: ...and opened while it doesn\'t answer, Home has what\'s on the phone within a few seconds, with their covers',
+              home_after < 7 and silent_home == (['Favourite tracks', 'Sunday morning'], [True, True]), f'{home_after:.1f} s, {silent_home}')
+        check('downloads: ...and the mini player the cover of the downloaded track it was left on, from the phone', left_on == ([True], True), str(left_on))
+        started = time.time()
+        dpage.locator('section.on-phone .card', has_text='Sunday morning').locator('.card-title').click()
+        dpage.wait_for_selector('div.dl-line:has-text("Downloaded")', timeout=10000)
+        page_after = time.time() - started
+        wait_for(lambda: covers_from_phone('.hero-art') == [True], 5, 0.2)
+        hero = covers_from_phone('.hero-art')
+        check('downloads: ...a downloaded playlist opens as it was downloaded within a few seconds, its picture from the phone',
+              page_after < 7 and hero == [True], f'{page_after:.1f} s, {hero}')
+        dpage.click('.hero-actions .btn-primary')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.deck.local"), 10)
+        wait_for(lambda: covers_from_phone('#player-bar .art') == [True], 5, 0.2)
+        mini = covers_from_phone('#player-bar .art')
+        lock = js(dpage, "() => (navigator.mediaSession?.metadata?.artwork || []).map((a) => a.src)")
+        shot(dpage, 'downloads-15-playlist-server-silent')
+        player(dpage, 'p.pause()')
+        check('downloads: ...and plays, its cover from the phone in the mini player and on the lock screen',
+              mini == [True] and lock and all('/__plexamp-web-android/downloads/cover?' in s for s in lock), f'{mini} {lock}')
+
+        dpage.evaluate("(id) => import('./js/router.js').then((r) => r.navigate('/album/' + id))", album_id)
+        dpage.evaluate(lose)
+        dpage.wait_for_selector('.view .page-loading .error-state', timeout=5000)
+
+        # Back: the page loads, and Home's the server's again. (What was
+        # asked meanwhile is answered now, late, as it would be.)
+        ctx.unroute(server)
+        for r in hung:
+            try:
+                r.continue_()
+            except Exception:  # noqa: BLE001 - a request given up on already
+                pass
+        dpage.evaluate(connection_back)
+        dpage.wait_for_selector('.view .hero-album', timeout=15000)
+        dpage.goto(APP + '#/')
+        dpage.wait_for_selector('.view section[data-section=recentPlaylists] .card', timeout=15000)
+        dpage.wait_for_selector('section.on-phone', state='detached', timeout=15000)
+        icons = "() => document.querySelectorAll('.view .art.waiting, #player-bar .art.waiting').length"
+        wait_for(lambda: grey() == 0 and js(dpage, icons) == 0, 8, 0.3)
+        back_home = (dpage.locator('.view section[data-section=mixes] .card').count() > 0, grey(), js(dpage, icons))
+        check('downloads: ...back, the page loads, and Home is the server\'s again, its pictures all there',
+              back_home == (True, 0, 0), str(back_home))
+
+        # The phone on another network (from Wi-Fi to mobile data, as the
+        # app says): the server's asked again at once, as the way the app
+        # has to it may not work from there (its address at home), rather
+        # than once something asked of it is given up on. (Not as only
+        # what's on the phone changes.)
+        idents = []
+        dpage.on('request', lambda r: '/identity' in r.url and idents.append(r.url))
+        dpage.wait_for_timeout(1500)
+        since = len(idents)
+        dpage.evaluate('() => window.__dl.tell()')
+        dpage.wait_for_timeout(2000)
+        quiet = len(idents) - since
+        dpage.evaluate('() => window.__dl.metered(true)')
+        # (Waiting in the page: what it asks is only heard of meanwhile.)
+        moved = wait_for(lambda: dpage.wait_for_timeout(100) or len(idents) - since > quiet, 4, 0)
+        check('downloads: the phone on another network (Wi-Fi to mobile data), the server\'s asked again at once (not as only what\'s on the phone changes)',
+              quiet == 0 and moved, f'{quiet} {idents[since:]}')
+        # A check of it under way meanwhile, on the old network, and not
+        # answered there, is let go: it doesn't say the server can't be
+        # reached, as it's asked again, on the new one, and answers.
+        dpage.wait_for_timeout(1500)
+        held = []
+        ident = re.compile(r'/identity(\?|$)')
+        ctx.route(ident, lambda route: held.append(route))
+        dpage.evaluate("() => window.dispatchEvent(new Event('online'))")
+        wait_for(lambda: dpage.wait_for_timeout(100) or len(held) > 0, 5, 0)
+        ctx.unroute(ident)
+        since = len(idents)
+        dpage.evaluate('() => window.__dl.metered(false)')
+        asked_again = wait_for(lambda: dpage.wait_for_timeout(100) or len(idents) > since, 4, 0)
+        dpage.wait_for_timeout(500)
+        for r in held:
+            try:
+                r.abort('internetdisconnected')
+            except Exception:  # noqa: BLE001 - one given up on already
+                pass
+        state = "() => import('./js/connection.js').then((m) => [m.connection.lost, !!document.querySelector('#banner:not([hidden])')])"
+        dpage.wait_for_timeout(1000)
+        settled = wait_for(lambda: js(dpage, state) == [False, False], 8, 0.2)
+        dpage.wait_for_timeout(1500)
+        stayed = js(dpage, state)
+        check('downloads: ...and a check under way on the old network, not answered there, doesn\'t say the server can\'t be reached',
+              len(held) > 0 and asked_again and settled and stayed == [False, False], f'{len(held)} {asked_again} {settled} {stayed}')
 
         # Removing one, from Settings › Downloads (asked first).
         dpage.goto(APP + '#/settings/downloads')
