@@ -3,7 +3,7 @@
 import { app } from './state.js';
 import { store } from './plex.js';
 import { pushOverlay, popOverlay, back as goBack } from './router.js';
-import { phoneCover, phoneThumbUrl, offlineNow } from './downloads.js';
+import { phoneCover, phoneThumbUrl, offlineNow, isLocal } from './downloads.js';
 
 // ---------- element builder ----------
 
@@ -250,38 +250,219 @@ export function artUrl(path, css = 160, most) {
   return path && app.server ? app.server.art(path, artPixels(css, most)) : '';
 }
 
-export function art(path, { size = 160, most, round = false, cls = '', fallback = 'note', alt = '' } = {}) {
+// A picture from the server on screen that hasn't come in this long, where
+// the phone has it too (a download's cover, in the Android app): the
+// phone's in its place. (Your server out of reach, the phone's at once.)
+const PHONE_AFTER_MS = 2500;
+// A picture the phone hasn't got, with the server out of reach: its icon
+// meanwhile, after this long (it can still come, from the browser's cache).
+const ICON_AFTER_MS = 1200;
+// How big a download's cover is (the app's PlexClient asks for it so): a
+// picture shown bigger is asked of the server too, where it can be reached,
+// and put in its place once it's come.
+const PHONE_PIXELS = 600;
+// A picture the server didn't give: asked for once more after this long.
+const RETRY_MS = 3000;
+
+// Each picture's own handling, by its .art (see art() and checkPictures()).
+const pictures = new WeakMap();
+// Pictures on screen (or nearly): only those are waited for (one further
+// down a page isn't asked for till it's scrolled to).
+const onScreen =
+  'IntersectionObserver' in window ? new IntersectionObserver((seen) => seen.forEach((e) => pictures.get(e.target)?.seen(e.isIntersecting)), { rootMargin: '200px' }) : null;
+
+// `onPhone`: it's known to be on the phone (a downloaded track's cover), so
+// it's shown from there first. `phone`: another picture of it on the phone,
+// by the server's name for it (a downloaded playlist's, where its own
+// picture is a mosaic the app doesn't keep), or a function that says
+// (downloads can be known after the picture's made).
+export function art(path, { size = 160, most, round = false, cls = '', fallback = 'note', alt = '', phone = null, onPhone = false } = {}) {
   const wrap = h(`div.art${round ? '.round' : ''}${cls ? `.${cls}` : ''}`);
-  const missing = () => {
+  const symbol = () => icon(fallback, Math.max(18, Math.min(44, Math.round(size / 3.4))));
+  // (Another server's cover is the phone's own: see artUrl.)
+  const server = artUrl(path, size, most);
+  // On the phone too, in the Android app (see downloads.js): an album's
+  // cover downloaded with its tracks, by the server's name for it, and
+  // another picture of it there. One that didn't come isn't tried again.
+  const broken = new Set();
+  const fromPhone = () => [phoneCover(path), phoneCover(typeof phone === 'function' ? phone() : phone)].find((u) => u && u !== server && !broken.has(u)) || null;
+  const first = ((onPhone || offlineNow()) && fromPhone()) || server || fromPhone();
+  if (!first) {
     wrap.classList.add('missing');
-    wrap.replaceChildren(icon(fallback, Math.max(18, Math.min(44, Math.round(size / 3.4)))));
-  };
-  const src = artUrl(path, size, most);
-  if (!src) {
-    missing();
+    wrap.append(symbol());
     return wrap;
   }
-  // An album's cover downloaded with its tracks is on the phone too (the
-  // Android app: see downloads.js): from there first offline, and from
-  // there where the server's doesn't come.
-  const phone = phoneCover(path);
-  const tries = !phone ? [src] : offlineNow() ? [phone, src] : [src, phone];
-  const img = h('img', { alt, loading: 'lazy', decoding: 'async', draggable: 'false', src: tries.shift() });
+  const img = h('img', { alt, loading: 'lazy', decoding: 'async', draggable: 'false' });
+  let timer = 0;
+  let good = null; // the last address that showed
+  let serverFailed = false;
+  let better = false; // the server's bigger copy asked for (see load)
+  let probing = false; // the phone asked whether it has it (see stuck)
+  let retried = false; // the server's asked once more (see failed)
+  let visible = false; // on screen (or nearly), as onScreen last said
+  let mark = null; // its icon, while it waits for the server
+  const now = () => img.getAttribute('src');
+  const viaServer = () => !!now() && !isLocal(now());
+  // Showing now (not just once: a page shown again asks for its pictures
+  // again, see the router, and they needn't come).
+  const showing = () => wrap.classList.contains('loaded') && img.complete && img.naturalWidth > 0;
+  const done = () => showing() || wrap.classList.contains('missing');
+  const showIcon = (cls) => {
+    wrap.classList.remove('loaded', 'waiting', 'missing');
+    wrap.classList.add(cls);
+    if (!mark) wrap.prepend((mark = symbol()));
+  };
+  const hideIcon = () => {
+    wrap.classList.remove('waiting', 'missing');
+    mark?.remove();
+    mark = null;
+  };
+  // Waited for, from the server: the phone's in its place after a while on
+  // screen, or at once with the server out of reach (see stuck); its icon
+  // meanwhile where the phone hasn't got it.
+  const arm = () => {
+    clearTimeout(timer);
+    if (!viaServer() || done()) return;
+    const out = offlineNow();
+    if (fromPhone()) {
+      if (out) timer = setTimeout(stuck);
+      else {
+        onScreen?.observe(wrap);
+        if (visible || !onScreen) timer = setTimeout(stuck, PHONE_AFTER_MS);
+      }
+    } else if (out && !wrap.classList.contains('waiting')) {
+      timer = setTimeout(stuck, ICON_AFTER_MS);
+    }
+  };
+  const show = (url) => {
+    clearTimeout(timer);
+    img.src = url;
+    arm();
+  };
+  // Not come from the server (on screen a while, or the server's out of
+  // reach): the phone's, where it has it (with the server slow, once the
+  // phone's said it has: the server's still coming meanwhile); or else, out
+  // of reach, its icon meanwhile, the picture still coming if it can (from
+  // the browser's cache).
+  const stuck = () => {
+    clearTimeout(timer);
+    if (!viaServer() || done() || probing) return;
+    const next = fromPhone();
+    if (!next) {
+      if (offlineNow()) showIcon('waiting');
+      return;
+    }
+    if (offlineNow()) {
+      show(next);
+      return;
+    }
+    probing = true;
+    const probe = new Image();
+    probe.addEventListener('load', () => {
+      probing = false;
+      if (viaServer() && !done()) show(next);
+    });
+    probe.addEventListener('error', () => {
+      probing = false;
+      broken.add(next);
+      stuck();
+    });
+    probe.src = next;
+  };
+  // The server's back: a picture that waited for it, or (`back`, once it's
+  // back) didn't come from it, asked for again.
+  const again = () => {
+    if (!server || isLocal(server)) return;
+    hideIcon();
+    serverFailed = false;
+    // (Afresh: not the request that was waiting.)
+    img.removeAttribute('src');
+    show(server);
+  };
   const failed = () => {
     // A picture let go on purpose (off screen, see pagedList and the router)
     // isn't a broken one.
-    if (!img.getAttribute('src')) return;
-    if (tries.length) {
-      img.src = tries.shift();
+    if (!now()) return;
+    clearTimeout(timer);
+    if (viaServer()) serverFailed = true;
+    else broken.add(now());
+    // (One that showed already, back to it: the server's bigger copy, in
+    // the phone's place, that didn't come as the page was shown again; the
+    // server's, where the phone's didn't come and it can be reached.)
+    if (good && now() !== good && (isLocal(good) || !offlineNow())) {
+      img.src = good;
       return;
     }
-    img.removeEventListener('error', failed);
-    missing();
+    // The phone's, where the server's didn't come; the server's, where the
+    // phone's didn't (or it was left for the phone's before it could come).
+    const next = fromPhone() || (!serverFailed && server && now() !== server ? server : null);
+    if (next) {
+      show(next);
+      return;
+    }
+    // Out of reach: waited for (its icon meanwhile), and asked for again
+    // once the server's back. Otherwise there's none (asked for once more a
+    // little later, as it can have been the connection that failed: a phone
+    // moving between networks drops what's on its way).
+    if (offlineNow() && server && !isLocal(server)) {
+      showIcon('waiting');
+      return;
+    }
+    showIcon('missing');
+    img.removeAttribute('src');
+    if (serverFailed && !retried && server && !isLocal(server)) {
+      retried = true;
+      setTimeout(() => img.isConnected && wrap.classList.contains('missing') && !offlineNow() && again(), RETRY_MS);
+    }
   };
   img.addEventListener('error', failed);
-  img.addEventListener('load', () => wrap.classList.add('loaded'), { once: true });
+  img.addEventListener('load', () => {
+    clearTimeout(timer);
+    onScreen?.unobserve(wrap);
+    good = now();
+    hideIcon();
+    wrap.classList.add('loaded');
+    // (A download's cover, shown bigger than it is: the server's in its
+    // place once it's come, where it can be had.)
+    if (!better && !viaServer() && server && !isLocal(server) && !offlineNow() && artPixels(size, most) > PHONE_PIXELS) {
+      better = true;
+      const copy = new Image();
+      copy.addEventListener('load', () => now() === good && img.isConnected && (img.src = server));
+      copy.src = server;
+    }
+  });
+  pictures.set(wrap, {
+    // (See checkPictures.)
+    check(back) {
+      const missing = wrap.classList.contains('missing');
+      if (offlineNow()) {
+        const next = missing && fromPhone();
+        if (next) {
+          hideIcon();
+          show(next);
+        } else if (!missing) stuck();
+      } else if (wrap.classList.contains('waiting') || (back && missing && serverFailed)) again();
+      else arm();
+    },
+    seen(on) {
+      visible = on;
+      if (on) arm();
+      else if (!offlineNow()) clearTimeout(timer);
+    },
+  });
   wrap.append(img);
+  show(first);
   return wrap;
+}
+
+// Pictures on the page (and in Now Playing), as the connection changes, a
+// page is shown (one shown again asks for its pictures again: see the
+// router) or downloads change: with the server out of reach, those still to
+// come from it are the phone's where it has them, or else show their icon
+// meanwhile; with it there, those that waited for it are asked for again
+// (`back`: it's just come back, and those that didn't come from it too).
+export function checkPictures({ back = false } = {}) {
+  for (const a of document.querySelectorAll('.art')) pictures.get(a)?.check(back);
 }
 
 // ---------- page chrome ----------
@@ -415,11 +596,12 @@ const cardArt = () => (window.innerWidth >= 1900 ? Math.min(280, Math.round(wind
 
 // `onMenu`: its menu, from a button in the corner of its artwork (with the
 // play buttons) or, on a touch screen, a long press.
-export function card({ href, image, title, subtitle, round = false, fallback = 'disc', onPlay, onShuffle, onMenu, size = cardArt() }) {
+// (`phone`, `onPhone`: its picture on the phone, as art() has them.)
+export function card({ href, image, title, subtitle, round = false, fallback = 'disc', onPlay, onShuffle, onMenu, size = cardArt(), phone = null, onPhone = false }) {
   const a = h(
     `a.card${round ? '.card-round' : ''}${onMenu ? '.has-menu' : ''}`,
     { href: `#${href}` },
-    h('div.card-art', null, art(image, { size, round, fallback, alt: '' }), onPlay ? cardActions(title, onPlay, onShuffle, onMenu) : null),
+    h('div.card-art', null, art(image, { size, round, fallback, alt: '', phone, onPhone }), onPlay ? cardActions(title, onPlay, onShuffle, onMenu) : null),
     h('div.card-title', null, title),
     subtitle ? h('div.card-sub', null, subtitle) : null,
   );

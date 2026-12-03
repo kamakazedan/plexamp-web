@@ -175,6 +175,14 @@ export const chunks = (list, size) => {
 
 const stoppedError = () => Object.assign(new Error('aborted'), { aborted: true, network: false });
 
+// How long a request is waited for, where it doesn't say: and, while the
+// server's known to be out of reach (`reach.lost`, kept by connection.js), a
+// shorter while for one that only asks (a page that needs the server says
+// it can't be had in a few seconds, not twenty; a change still has its time).
+const WAIT_MS = 20000;
+const WAIT_LOST_MS = 8000;
+export const reach = { lost: false };
+
 // `discard`: the answer isn't needed, so it isn't read (Plex can answer a
 // change with the whole list it changed: sorting a long playlist makes
 // hundreds of changes).
@@ -182,7 +190,7 @@ const stoppedError = () => Object.assign(new Error('aborted'), { aborted: true, 
 // Plex works out what they are, so the request needs no CORS preflight.
 // `cache`: the browser's cache mode for it ('no-store': never from there).
 // (Not sent at all once `signal` has said stop.)
-async function request(url, { method = 'GET', timeout = 20000, signal, discard = false, body, cache } = {}) {
+async function request(url, { method = 'GET', timeout = method === 'GET' && reach.lost ? WAIT_LOST_MS : WAIT_MS, signal, discard = false, body, cache } = {}) {
   if (signal?.aborted) throw stoppedError();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);

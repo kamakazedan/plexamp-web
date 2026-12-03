@@ -131,6 +131,8 @@ img {
 
 #main {
   min-height: 100dvh;
+  /* Clear of the banner while it shows (app.js fitBanner). */
+  padding-top: var(--banner-h, 0px);
   padding-bottom: calc(var(--tab-h) + var(--pb-h) + var(--safe-b) + 28px);
 }
 
@@ -241,7 +243,7 @@ button.page-sub:hover {
 
 .back-head {
   position: sticky;
-  top: 0;
+  top: var(--banner-h, 0px);
   z-index: 10;
   display: flex;
   align-items: center;
@@ -1932,6 +1934,12 @@ a.hero-link:hover {
   display: grid;
   place-items: center;
   padding: 32px 0;
+}
+
+/* A page still loading (app.js pageLoading), with no bar of its own at the
+   top: clear of the status bar. */
+.page-loading > :first-child:not(.back-head) {
+  margin-top: var(--safe-t);
 }
 
 .spinner span {

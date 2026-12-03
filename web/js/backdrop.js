@@ -4,7 +4,7 @@
 import { app, on } from './state.js';
 import { ultraBlurOf, cleanColors } from './plex.js';
 import { unreachable } from './connection.js';
-import { phoneOnly, phoneThumbUrl } from './downloads.js';
+import { phoneOnly, phoneThumbUrl, phoneCover, coverOnPhone, offlineNow } from './downloads.js';
 
 const DEFAULT = { topLeft: '1c2233', topRight: '2b3752', bottomRight: '1e2638', bottomLeft: '131722' };
 // Albums' colours, the most recently used last: COLORS_KEPT of them at most
@@ -68,13 +68,16 @@ function gradient(c) {
   ].join(', ');
 }
 
+// A track's cover, for "artwork": from the phone where it's there (another
+// server's, and a downloaded track's: the Android app, see downloads.js).
+const coverOf = (track) => phoneThumbUrl(track.thumb) ?? ((coverOnPhone(track) && phoneCover(track.thumb)) || app.server.art(track.thumb, 480));
+
 // Background styles: "gradient" paints the album's colours, "artwork" a
 // blurred copy of the cover, "plain" nothing at all.
-function apply(colors, artPath) {
+function apply(colors, track = null) {
   const c = app.settings.tintBackground && colors ? colors : DEFAULT;
   const style = app.settings.backgroundStyle || 'gradient';
-  // (Another server's cover, kept on the phone: from there.)
-  const art = style === 'artwork' && artPath && app.server ? (phoneThumbUrl(artPath) ?? app.server.art(artPath, 480)) : '';
+  const art = style === 'artwork' && track?.thumb && app.server ? coverOf(track) : '';
   const key = [style, art, c.topLeft, c.topRight, c.bottomRight, c.bottomLeft].join();
   if (key === lastKey) return;
   lastKey = key;
@@ -110,9 +113,10 @@ async function colorsFor(track) {
   }
   const s = app.server;
   let colors = null;
-  let offline = false;
+  // (The server out of reach: not asked, which would only wait for it.)
+  let offline = offlineNow();
   try {
-    if (track.albumId) colors = ultraBlurOf(await s.metadata(track.albumId));
+    if (track.albumId && !offline) colors = ultraBlurOf(await s.metadata(track.albumId));
   } catch (err) {
     offline = unreachable(err);
   }
@@ -158,7 +162,7 @@ export function initBackdrop(player) {
     const mine = ++token;
     if (!track || !app.server) return apply(null);
     const colors = await colorsFor(track);
-    if (mine === token) apply(colors, track.thumb);
+    if (mine === token) apply(colors, track);
   };
   player.addEventListener('track', () => update(player.current));
   on('settings', () => {

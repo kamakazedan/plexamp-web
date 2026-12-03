@@ -25,6 +25,34 @@ you're running is shown in **Settings › About**.
   can't try the routes no longer shows the last test's as if they were
   its own.
 
+## 0.41.9 - 2026-12-03
+
+### Fixed
+
+- **Pages don't go blank any more while your server can't be reached.** A
+  phone that's left your Wi-Fi isn't told your server is out of reach: its
+  requests just aren't answered, and a page that waited for them stayed
+  blank for up to 20 seconds. Now a page that's waiting shows it's loading,
+  with the way back, and says at once when your server's known to be out of
+  reach (it loads by itself once it's back). In the Android app, Home shows
+  what's downloaded first (**On this phone**) while your server can't be
+  reached or is slow to answer, and Playlists and a downloaded playlist
+  open from the phone if your server hasn't answered within 3 seconds.
+- **Covers no longer go grey without a connection.** In the Android app a
+  downloaded track's cover, and a downloaded playlist's picture (its first
+  album's cover), come from the phone: in lists, the mini player, Now
+  Playing, the lock screen and the artwork background. A cover still coming
+  from a slow server is taken from the phone after a few seconds, and one
+  the phone hasn't got shows its icon until your server's back.
+- **The "Can't reach" banner no longer covers the top of the page**, the
+  back button included: the page moves down while it shows.
+- **Your server is checked again as soon as your phone changes network**
+  (leaving your Wi-Fi for mobile data, say), as the app's way to it may not
+  work from there, rather than once something has waited for it in vain.
+  A check that was under way on the old network no longer says your server
+  can't be reached, and while it can't be, what's asked of it is given up
+  on after 8 seconds rather than 20.
+
 ## 0.41.8 - 2026-12-03
 
 ### Fixed
