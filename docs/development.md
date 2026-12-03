@@ -53,6 +53,7 @@ web/
   index.html, manifest.webmanifest, config.js, icons/
   css/app.css            all styles (mobile first, desktop from 960px)
   js/app.js              entry point and routes
+  js/boot.js             a plain script: opens the page again where its files don't all arrive, or says so
   js/state.js            the app's state and settings, signing out, and the events between modules
   js/plex.js             plex.tv sign-in, server discovery and routes, the Plex Media Server API
   js/player.js           queue, gapless playback and crossfades, conversion, play reporting, Play Together sync

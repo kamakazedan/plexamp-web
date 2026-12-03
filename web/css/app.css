@@ -1,7 +1,7 @@
 /* plexamp-web — mobile first; desktop layout from 960px. */
 
 :root {
-  --bg: #0b0d12;
+  --bg: #0b0d12; /* (How js/boot.js knows this stylesheet arrived, too.) */
   --text: #fff;
   --muted: rgba(255, 255, 255, 0.64);
   --faint: rgba(255, 255, 255, 0.4);
