@@ -6388,6 +6388,11 @@ with sync_playwright() as pw:
         apage.goto(APP + '#/settings/about')
         apage.wait_for_selector('.about-update button:has-text("Check for updates")')
         versions = apage.locator('.about-version').inner_text()
+        # (Only the button, with no newer app: never the word "null" beside it,
+        # as replaceChildren() shows the newer app's place when there's none.)
+        beside = lambda: apage.evaluate("() => [...document.querySelector('.about-update').childNodes].map((n) => n.nodeType === Node.ELEMENT_NODE ? n.tagName.toLowerCase() : `text:${n.textContent}`)")
+        alone = beside()
+        check('about: in the Android app, with no newer app, only Check for updates: nothing beside it', alone == ['button'], repr(alone))
         no_toast = lambda: apage.evaluate("() => import('./js/ui.js').then((m) => m.hideToast())")
         checked = lambda: apage.wait_for_selector('.about-update button:has-text("Check for updates"):not([disabled])')
         apage.click('.about-update button')
@@ -6408,12 +6413,14 @@ with sync_playwright() as pw:
         apage.wait_for_selector('.toast:has-text("Android app 0.2.5 is available")')
         offer = apage.locator('.about-update a.btn')
         offered = (offer.inner_text(), offer.get_attribute('href'))
+        both = beside()
         shot(apage, 'about-app-update')
         apage.goto(APP + '#/settings')
         apage.goto(APP + '#/settings/about')
         apage.wait_for_selector('.about-update a.btn')
         kept = apage.locator('.about-update a.btn').inner_text()
         check('about: ...a newer app is offered, from its release, and still is on coming back', offered == ('Download app 0.2.5', apk) and kept == 'Download app 0.2.5', f'{offered} {kept}')
+        check('about: ...beside the button, and nothing else', both == ['a', 'button'], repr(both))
         no_toast()
         apage.evaluate("() => { window.__app.answer = { app: 'newer', player: 'same', update: { version: '0.2.6', url: 'https://example.com/plexamp-web-android.apk' } }; }")
         apage.click('.about-update button')
@@ -6580,6 +6587,11 @@ with sync_playwright() as pw:
                 for (const [id, change] of Object.entries(playlists)) Object.assign(st.playlists.find((x) => x.id === id), change);
                 tell();
             };
+            // The phone's space, as the app says it (total 0: it couldn't say).
+            dl.space = (storage) => {
+                st.storage = storage;
+                tell();
+            };
             dl.tell = tell;
             const ops = {
                 state() {},
@@ -6707,6 +6719,14 @@ with sync_playwright() as pw:
         shot(dpage, 'downloads-01-settings')
         check('downloads: in the app, Settings has Downloads', index_line == 'Play playlists without a connection', index_line)
         check('downloads: ...with the phone\'s space, and what downloads use', free == '10 GB of 128 GB available' and used == 'Downloads use 0 bytes', f'{free} | {used}')
+        # (The phone's space not known: what downloads use, and nothing else,
+        # never the word "null", as replaceChildren() shows one.)
+        dpage.evaluate('() => window.__dl.space({ free: 0, total: 0, used: 0 })')
+        dpage.wait_for_selector('.dl-free', state='detached')
+        unknown = dpage.locator('.dl-space').inner_text()
+        check('downloads: ...and with the phone\'s space not known, only what downloads use', unknown == 'Downloads use 0 bytes', repr(unknown))
+        dpage.evaluate('() => window.__dl.space({ free: 10e9, total: 128e9, used: 0 })')
+        dpage.wait_for_selector('.dl-free')
         check('downloads: ...quality, network, and when to play them, as the app has them', values == ['Original', 'Wi-Fi only', 'Always'], values)
         choose(dpage, 'Download on', 'Wi-Fi and mobile data')
         choose(dpage, 'Play downloads', 'Only offline')

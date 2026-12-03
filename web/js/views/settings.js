@@ -1374,10 +1374,14 @@ function aboutView({ el }) {
 function appUpdatesBox(box) {
   let update = null;
   let checking = false;
+  // (No newer app: only the button. replaceChildren() would show a null as
+  // the word "null", as it did beside the button.)
   const paint = () =>
     box.replaceChildren(
-      update ? h('a.btn.btn-primary', { href: update.url, target: '_blank', rel: 'noopener' }, icon('download', 20), h('span', null, `Download app ${update.version}`)) : null,
-      h('button.btn.btn-secondary', { type: 'button', disabled: checking, onclick: () => check() }, icon('refresh', 20), h('span', null, checking ? 'Checking…' : 'Check for updates')),
+      ...[
+        update ? h('a.btn.btn-primary', { href: update.url, target: '_blank', rel: 'noopener' }, icon('download', 20), h('span', null, `Download app ${update.version}`)) : null,
+        h('button.btn.btn-secondary', { type: 'button', disabled: checking, onclick: () => check() }, icon('refresh', 20), h('span', null, checking ? 'Checking…' : 'Check for updates')),
+      ].filter(Boolean),
     );
   async function check() {
     if (checking) return;
