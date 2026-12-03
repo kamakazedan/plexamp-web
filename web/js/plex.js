@@ -7,7 +7,7 @@ import { plexKind } from './releases.js';
 import { originalCopies } from './originals.js';
 
 // The version matches the newest entry in CHANGELOG.md (CI checks).
-export const APP_INFO = { product: 'plexamp-web', version: '0.41.8' };
+export const APP_INFO = { product: 'plexamp-web', version: '0.41.10' };
 
 const PLEX_TV = 'https://plex.tv';
 const CLIENTS = 'https://clients.plex.tv';
@@ -394,6 +394,12 @@ export const routeRank = (kind, prefer = 'best') => (ROUTE_RANKS[prefer] || ROUT
 // on yours), and not while plex.tv says this browser is on another network
 // (see listServers' sameNetwork).
 export async function probeConnections(server, { proxy = null, timeout = 6000 } = {}) {
+  return Promise.all(askRoutes(server, { proxy, timeout }).map((r) => r.answer));
+}
+
+// Each route probeConnections tries, asked: [{ uri, kind, answer }], where
+// `answer` settles to what probeConnections gives for it.
+function askRoutes(server, { proxy, timeout }) {
   const pageIsHttps = location.protocol === 'https:';
   const onItsNetwork = !!server.owned && server.sameNetwork !== false;
   const candidates = server.connections.map((c) => {
@@ -402,26 +408,69 @@ export async function probeConnections(server, { proxy = null, timeout = 6000 } 
     return { uri: c.uri, kind, why: http && pageIsHttps ? 'http' : http && (kind !== 'local' || !onItsNetwork) ? 'insecure' : null };
   });
   if (proxy) candidates.push({ uri: proxy, kind: 'proxy', why: null });
-  return Promise.all(
-    candidates.map(async ({ uri, kind, why }) => {
-      if (why) return { uri, kind, ok: false, why };
-      const t0 = performance.now();
-      try {
-        const id = await request(withParams(`${uri}/identity`, plexParams(server.token)), { timeout });
-        if (id?.MediaContainer?.machineIdentifier !== server.id) return { uri, kind, ok: false, why: 'other' };
-        return { uri, kind, ok: true, ms: Math.round(performance.now() - t0) };
-      } catch (err) {
-        if (err?.status) return { uri, kind, ok: false, why: 'status', status: err.status };
-        return { uri, kind, ok: false, why: performance.now() - t0 >= timeout - 100 ? 'timeout' : 'network' };
-      }
-    }),
-  );
+  return candidates.map(({ uri, kind, why }) => ({
+    uri,
+    kind,
+    answer: why ? Promise.resolve({ uri, kind, ok: false, why }) : askRoute(server, uri, kind, timeout),
+  }));
 }
 
-// The best route that answers (see ROUTE_RANKS), or null.
-export async function pickConnection(server, { proxy = null, timeout = 6000, prefer = 'best' } = {}) {
-  const alive = (await probeConnections(server, { proxy, timeout })).filter((c) => c.ok).sort((a, b) => routeRank(a.kind, prefer) - routeRank(b.kind, prefer));
-  return alive[0] ? { uri: alive[0].uri, kind: alive[0].kind } : null;
+async function askRoute(server, uri, kind, timeout) {
+  const t0 = performance.now();
+  try {
+    const id = await request(withParams(`${uri}/identity`, plexParams(server.token)), { timeout });
+    if (id?.MediaContainer?.machineIdentifier !== server.id) return { uri, kind, ok: false, why: 'other' };
+    return { uri, kind, ok: true, ms: Math.round(performance.now() - t0) };
+  } catch (err) {
+    if (err?.status) return { uri, kind, ok: false, why: 'status', status: err.status };
+    return { uri, kind, ok: false, why: performance.now() - t0 >= timeout - 100 ? 'timeout' : 'network' };
+  }
+}
+
+// How long pickConnection waits for the server's address on its home
+// network once another route has answered, while plex.tv says this device
+// is on another network (listServers' sameNetwork): over a VPN home it
+// answers about as soon as the others, and otherwise not at all. (Waiting
+// out the whole timeout for it kept the app on its home address for
+// seconds after it left home.)
+export const AWAY_HOME_WAIT = 1500;
+
+// The best route that answers (see ROUTE_RANKS), or null: the one asking
+// every route to the end would give (ties go to the first plex.tv lists),
+// as soon as no route still being asked could beat the best that has
+// answered, so a route that won't answer doesn't hold up one that has.
+// While plex.tv says this device is elsewhere, the server's address on its
+// home network gets only AWAY_HOME_WAIT more.
+export function pickConnection(server, { proxy = null, timeout = 6000, prefer = 'best' } = {}) {
+  const routes = askRoutes(server, { proxy, timeout }).map((r, i) => ({ ...r, rank: routeRank(r.kind, prefer), i }));
+  const beats = (a, b) => a.rank < b.rank || (a.rank === b.rank && a.i < b.i);
+  const away = server.sameNetwork === false;
+  return new Promise((resolve) => {
+    let best = null;
+    let over = false;
+    let wait = 0;
+    const settle = () => {
+      over = true;
+      clearTimeout(wait);
+      resolve(best ? { uri: best.uri, kind: best.kind } : null);
+    };
+    // Settled once nothing still being asked could beat what's answered.
+    const consider = () => {
+      const better = routes.filter((r) => !r.done && (!best || beats(r, best)));
+      if (!better.length) settle();
+      else if (best && away && better.every((r) => r.kind === 'local')) wait ||= setTimeout(settle, AWAY_HOME_WAIT);
+    };
+    if (!routes.length) return settle();
+    for (const r of routes) {
+      const answered = (a) => {
+        if (over) return;
+        r.done = true;
+        if (a?.ok && (!best || beats(r, best))) best = r;
+        consider();
+      };
+      r.answer.then(answered, () => answered(null));
+    }
+  });
 }
 
 // ---------- normalisers ----------

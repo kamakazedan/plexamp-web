@@ -100,6 +100,37 @@ def mock(path):
         return json.loads(r.read() or b'{}')
 
 
+def black_hole():
+    """An https:// address that takes the connection and never answers, as a
+    server's address on its home network does from anywhere else (so a
+    request there runs out its time), and what closes it."""
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(64)
+    held = []
+
+    def take():
+        while True:
+            try:
+                held.append(srv.accept()[0])
+            except OSError:
+                return
+
+    threading.Thread(target=take, daemon=True).start()
+
+    def close():
+        for s in [srv, *held]:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+    return f'https://127.0.0.1:{srv.getsockname()[1]}', close
+
+
 def annotate(title, message):
     """In GitHub Actions, a failure also becomes an annotation, shown on the
     run's summary page (and readable through the API)."""
@@ -378,6 +409,32 @@ with sync_playwright() as pw:
         check('core: ...which is why the question carries it (asked without, the mock answers as a real server would)',
               unsigned == ['refused', 'mock-server-1'], str(unsigned))
         page.remove_listener('request', to_identity)
+        # A route that won't answer doesn't hold up one that has: away from
+        # home (plex.tv says so), the server's home address, which can't
+        # answer from there, is waited for only a moment once another route
+        # has answered (the mock stands in for this container's proxy); on
+        # its network, or where plex.tv doesn't say, it's waited for to the
+        # end, as it may yet answer and it's the better route; and nothing
+        # is waited for once the best route has answered.
+        silent, close_silent = black_hole()
+        timed = js(page, """() => Promise.all([import('./js/plex.js'), import('./js/state.js')]).then(async ([p, s]) => {
+            const id = s.app.source.serverId, token = s.app.source.token;
+            const home = { uri: '%s', local: true, relay: false, protocol: 'https' };
+            const pick = async (srv) => {
+                const t0 = performance.now();
+                const c = await p.pickConnection({ id, token, owned: true, ...srv }, { proxy: '%s', timeout: 4000 });
+                return [c?.kind || null, Math.round(performance.now() - t0)];
+            };
+            return [p.AWAY_HOME_WAIT,
+                await pick({ sameNetwork: false, connections: [home] }),
+                await pick({ sameNetwork: true, connections: [home] }),
+                await pick({ connections: [home] }),
+                await pick({ connections: [{ uri: '%s', local: true, relay: false, protocol: 'http' }, { ...home, local: false }] })]; })""" % (silent, MOCK, MOCK))
+        close_silent()
+        wait, away, there, unsaid, best = timed
+        check('core: away from home, a route that answered is used a moment later, not once the home address times out; on its network (or not said) the home address is waited for; the best route is used as soon as it answers',
+              isinstance(wait, int) and away[0] == 'proxy' and wait <= away[1] < wait + 1500 and there[0] == 'proxy' and there[1] >= 3900
+              and unsaid[0] == 'proxy' and unsaid[1] >= 3900 and best[0] == 'local' and best[1] < 1500, str(timed))
 
     # ---------- ws: live updates over a WebSocket ----------
     if run('ws'):

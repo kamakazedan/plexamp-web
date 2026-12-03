@@ -3,6 +3,20 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.10 - 2026-12-03
+
+### Fixed
+
+- **Out of the house, your server's back a few seconds sooner.** Once
+  you'd left home, finding another way to your server waited up to 6
+  seconds for its address on your home network, which can't answer from
+  anywhere else, even after a way over the internet (or through this
+  player) had. Now, while plex.tv says you're away from home, that address
+  gets a moment (1.5 seconds) more; at home it's still waited for. And a
+  way that won't answer no longer holds up the best one once that has:
+  back home, the app moves to your server's home address as soon as it
+  answers.
+
 ## 0.41.8 - 2026-12-03
 
 ### Fixed
