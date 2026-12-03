@@ -7295,9 +7295,10 @@ with sync_playwright() as pw:
         # Opened afresh with the server silent, not yet known to be out of
         # reach: a page that needs the server says it's loading, with the
         # way back (not blank); once it's known to be out of reach, says so.
+        # (Its address set, not gone to, so it's only loaded as the app
+        # opens: a page cut off loading by a reload says it failed.)
         album_id = str(mock('/library/sections/1/all?type=9&sort=titleSort&X-Plex-Token=t')['MediaContainer']['Metadata'][0]['ratingKey'])
-        dpage.evaluate(connection_back)
-        dpage.goto(APP + f'#/album/{album_id}')
+        dpage.evaluate("(h) => history.replaceState(null, '', h)", f'#/album/{album_id}')
         dpage.reload()
         dpage.wait_for_selector('.view .page-loading .spinner', timeout=3000)
         waiting = (dpage.locator('.view .page-loading .back-head button[aria-label="Back"]').count(), dpage.locator('.view .hero-album').count())
@@ -7309,12 +7310,22 @@ with sync_playwright() as pw:
         check('downloads: ...a page that needs the server says it\'s loading, with the way back, not blank; then, known to be out of reach, says so',
               waiting == (1, 0) and 'Can\'t reach your Plex server' in said, f'{waiting} {said!r}')
         check('downloads: ...its way back below the banner, not under it', back_clear)
+        # What it waited for answered after all, late: the page loads. (Not
+        # cut off loading by the reload below, then.)
+        late = [r for r in hung if f'/library/metadata/{album_id}' in r.request.url]
+        hung[:] = [r for r in hung if r not in late]
+        for r in late:
+            try:
+                r.continue_()
+            except Exception:  # noqa: BLE001 - said by the check below
+                pass
+        loaded_late =wait_for(lambda: dpage.locator('.view .hero-album').count() == 1 and dpage.locator('.view .page-loading').count() == 0, 10, 0.2)
+        check('downloads: ...and answered after all, late, the page loads', loaded_late, str(len(late)))
 
         # ...Home has what's on the phone within a few seconds, and a
         # downloaded playlist opens as it was downloaded, each with its
         # covers from the phone, and plays, its cover from the phone.
-        dpage.evaluate(connection_back)
-        dpage.goto(APP + '#/')
+        dpage.evaluate("() => history.replaceState(null, '', '#/')")
         dpage.reload()
         started = time.time()
         dpage.wait_for_selector('section.on-phone .card', timeout=10000)
@@ -7354,14 +7365,15 @@ with sync_playwright() as pw:
         dpage.wait_for_selector('.view .page-loading .error-state', timeout=5000)
 
         # Back: the page loads, and Home's the server's again. (What was
-        # asked meanwhile is answered now, late, as it would be.)
+        # asked meanwhile is answered now, late, as it would be: once the
+        # page has been loaded again, as it is when the server's back.)
         ctx.unroute(server)
+        dpage.evaluate(connection_back)
         for r in hung:
             try:
                 r.continue_()
             except Exception:  # noqa: BLE001 - a request given up on already
                 pass
-        dpage.evaluate(connection_back)
         dpage.wait_for_selector('.view .hero-album', timeout=15000)
         dpage.goto(APP + '#/')
         dpage.wait_for_selector('.view section[data-section=recentPlaylists] .card', timeout=15000)
@@ -7377,44 +7389,54 @@ with sync_playwright() as pw:
         # has to it may not work from there (its address at home), rather
         # than once something asked of it is given up on. (Not as only
         # what's on the phone changes.)
-        idents = []
-        dpage.on('request', lambda r: '/identity' in r.url and idents.append(r.url))
+        # (The app's own checks of the connection are counted, not all that
+        # asks the server who it is: what was kept for it, say, or live
+        # updates, do too, as they will. And one can be held unanswered,
+        # then fail, as on a network that doesn't answer.)
+        dpage.evaluate("""() => import('./js/plex.js').then(({ PlexServer }) => {
+            const ask = PlexServer.prototype.checkIdentity;
+            const checks = (window.__checks = { started: 0, hold: false, fail: null, ask });
+            PlexServer.prototype.checkIdentity = function (...args) {
+                if (!(new Error().stack || '').includes('checkConnection')) return ask.apply(this, args);
+                checks.started += 1;
+                if (!checks.hold) return ask.apply(this, args);
+                checks.hold = false;
+                return new Promise((_, reject) => {
+                    checks.fail = () => reject(Object.assign(new Error('network'), { network: true, aborted: false }));
+                });
+            };
+        })""")
+        checks = lambda: js(dpage, '() => window.__checks.started')
         dpage.wait_for_timeout(1500)
-        since = len(idents)
+        since = checks()
         dpage.evaluate('() => window.__dl.tell()')
         dpage.wait_for_timeout(2000)
-        quiet = len(idents) - since
+        quiet = checks() - since
         dpage.evaluate('() => window.__dl.metered(true)')
-        # (Waiting in the page: what it asks is only heard of meanwhile.)
-        moved = wait_for(lambda: dpage.wait_for_timeout(100) or len(idents) - since > quiet, 4, 0)
+        moved = wait_for(lambda: checks() - since > quiet, 4, 0.1)
         check('downloads: the phone on another network (Wi-Fi to mobile data), the server\'s asked again at once (not as only what\'s on the phone changes)',
-              quiet == 0 and moved, f'{quiet} {idents[since:]}')
+              quiet == 0 and moved, f'{quiet} {checks() - since}')
         # A check of it under way meanwhile, on the old network, and not
         # answered there, is let go: it doesn't say the server can't be
-        # reached, as it's asked again, on the new one, and answers.
-        dpage.wait_for_timeout(1500)
-        held = []
-        ident = re.compile(r'/identity(\?|$)')
-        ctx.route(ident, lambda route: held.append(route))
-        dpage.evaluate("() => window.dispatchEvent(new Event('online'))")
-        wait_for(lambda: dpage.wait_for_timeout(100) or len(held) > 0, 5, 0)
-        ctx.unroute(ident)
-        since = len(idents)
-        dpage.evaluate('() => window.__dl.metered(false)')
-        asked_again = wait_for(lambda: dpage.wait_for_timeout(100) or len(idents) > since, 4, 0)
-        dpage.wait_for_timeout(500)
-        for r in held:
-            try:
-                r.abort('internetdisconnected')
-            except Exception:  # noqa: BLE001 - one given up on already
-                pass
-        state = "() => import('./js/connection.js').then((m) => [m.connection.lost, !!document.querySelector('#banner:not([hidden])')])"
+        # reached (not even for a moment), as it's asked again, on the new
+        # one, and answers.
         dpage.wait_for_timeout(1000)
-        settled = wait_for(lambda: js(dpage, state) == [False, False], 8, 0.2)
-        dpage.wait_for_timeout(1500)
-        stayed = js(dpage, state)
+        since = checks()
+        dpage.evaluate("() => { window.__checks.hold = true; window.dispatchEvent(new Event('online')); }")
+        held = js(dpage, '() => !!window.__checks.fail')
+        dpage.evaluate("""() => import('./js/connection.js').then(({ connection }) => {
+            window.__said = 0;
+            connection.addEventListener('lost', () => (window.__said += 1));
+        })""")
+        dpage.evaluate('() => window.__dl.metered(false)')
+        asked_again = wait_for(lambda: checks() - since >= 2, 4, 0.1)
+        dpage.wait_for_timeout(500)
+        dpage.evaluate('() => window.__checks.fail?.()')
+        dpage.wait_for_timeout(2500)
+        state = js(dpage, "() => import('./js/connection.js').then((m) => [m.connection.lost, !!document.querySelector('#banner:not([hidden])'), window.__said])")
+        dpage.evaluate("() => import('./js/plex.js').then(({ PlexServer }) => { PlexServer.prototype.checkIdentity = window.__checks.ask; })")
         check('downloads: ...and a check under way on the old network, not answered there, doesn\'t say the server can\'t be reached',
-              len(held) > 0 and asked_again and settled and stayed == [False, False], f'{len(held)} {asked_again} {settled} {stayed}')
+              held and asked_again and state == [False, False, 0], f'{held} {asked_again} {state}')
 
         # Removing one, from Settings › Downloads (asked first).
         dpage.goto(APP + '#/settings/downloads')
