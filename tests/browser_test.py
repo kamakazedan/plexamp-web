@@ -6917,6 +6917,60 @@ with sync_playwright() as pw:
               waited and slow['local'] and slow['index'] == 1 and '/__plexamp-web-android/downloads/track/' in slow['src'], json.dumps(slow))
         check('downloads: ...with nothing asked of the server for it, nor loaded ahead from there', not files, files[:3])
 
+        # Slower still than the page waits for it, with the server out of
+        # reach: the track waits for the connection, and once the app says
+        # it's on the phone, plays from there, rather than waiting on.
+        # (Opened on a page that needs nothing of the server.)
+        plex_server = re.compile(r'^' + re.escape(MOCK) + r'/|/pms/')
+        cut_off = lambda route: route.abort('internetdisconnected')
+        connection_back = "() => import('./js/connection.js').then((m) => m.connectionBack())"
+        player(dpage, 'p.pause()')
+        dpage.goto(APP + '#/settings/downloads')
+        dpage.wait_for_selector('.dl-free')
+        ctx.route(plex_server, cut_off)
+        dpage.evaluate("() => sessionStorage.setItem('__dlSlow', '6000')")
+        dpage.reload()
+        player(dpage, 'p.play()')
+        waiting = wait_for(lambda: player(dpage, "p.held ? { index: p.index, at: p.held.at, state: p.state } : null"), 10, 0.1)
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.deck.local"), 10, 0.1)
+        late = player(dpage, '({ index: p.index, local: p.deck.local, held: !!p.held, src: p.audio.currentSrc })')
+        dpage.evaluate("() => sessionStorage.removeItem('__dlSlow')")
+        ctx.unroute(plex_server)
+        dpage.evaluate(connection_back)
+        check('downloads: ...and slower than the page waits for it, with the server out of reach, the track waits for the connection, then plays from the phone once the app says it\'s there',
+              waiting and late['local'] and not late['held'] and late['index'] == waiting['index'] and '/__plexamp-web-android/downloads/track/' in late['src'],
+              f'{json.dumps(waiting)}, then {json.dumps(late)}')
+        player(dpage, 'p.pause()')
+        dpage.reload()
+        dpage.wait_for_selector('#tabs .tab[data-tab=playlists]')
+
+        # A stream from the server that keeps dropping (a track on the phone,
+        # with Play downloads on Only offline) waits a moment before it's
+        # loaded again (see player.js dropped). With the server not answering
+        # by then (the connection's gone), it plays from the phone at once,
+        # where it was, rather than waiting, then being skipped for the next.
+        dpage.evaluate("() => import('./js/downloads.js').then((m) => m.setDownloads({ prefer: 'offline' }))")
+        wait_for(lambda: player(dpage, '!p.sourceFor(p.queue[2], false).local'), 5, 0.1)
+        player(dpage, 'p.jump(2)')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 2 && !p.deck.local && p.time >= 1"), 10, 0.1)
+        player(dpage, '(p.dropped(p.current, { at: p.time, autoplay: true, startAt: p.time }), 0)')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 2 && p.time >= 1.5"), 10, 0.1)
+        at = player(dpage, 'p.time')
+        player(dpage, '(p.dropped(p.current, { at: p.time, autoplay: true, startAt: p.time }), 0)')
+        ctx.route(plex_server, cut_off)
+        held = player(dpage, '!!p.held')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.deck.local"), 6, 0.1)
+        dropping = player(dpage, '({ index: p.index, local: p.deck.local, held: !!p.held, t: p.time })')
+        ctx.unroute(plex_server)
+        dpage.evaluate(connection_back)
+        dpage.evaluate("() => import('./js/downloads.js').then((m) => m.setDownloads({ prefer: 'always' }))")
+        check('downloads: a stream from the server that keeps dropping, once the server\'s stopped answering too, carries on from the phone at once, from where it was',
+              held and dropping['index'] == 2 and dropping['local'] and not dropping['held'] and at - 0.5 <= dropping['t'] <= at + 4,
+              f'held: {held}, at {at:.1f} s, then {json.dumps(dropping)}')
+        # (Back on the second track, as before, so the fourth isn't the one loaded next.)
+        player(dpage, 'p.jump(1)')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 1 && p.deck.local"), 10, 0.1)
+
         # One whose file on the phone won't play (damaged, say): tried from
         # the phone again, then from the server, and the app's asked to look
         # at its file (it finds it damaged, and downloads it again: never
@@ -6973,6 +7027,28 @@ with sync_playwright() as pw:
         check('downloads: an app from before 0.3.2 isn\'t asked about a download that won\'t play (it would delete it), and the track plays from the server',
               not old_app['local'] and '/library/parts/' in old_app['src'] and all(a['track'] != old_broken for a in dl_asked('recheck')), json.dumps(old_app))
         check('downloads: ...and no app\'s ever told a download is bad', not dl_asked('bad'), dl_asked('bad'))
+
+        # The server out of reach (on Wi-Fi with no way to it, say), with
+        # nothing having found that out yet (no play to report to it): one
+        # that won't play from the phone is skipped, as offline (below), and
+        # the connection's then taken as gone, as it is (the banner says so,
+        # and a track after it that isn't on the phone moves on at once).
+        reports = js(dpage, "() => import('./js/state.js').then(({ app }) => app.settings.reportPlays)")
+        settings(dpage, {'reportPlays': False})
+        ctx.route(plex_server, cut_off)
+        dpage.evaluate(connection_back)
+        unreached = catalog[sunday]['tracks'][2]
+        broken.add(unreached)
+        player(dpage, 'p.jump(2)')
+        dpage.wait_for_selector('.toast:has-text("No connection")', timeout=15000)
+        lost = js(dpage, "() => import('./js/connection.js').then((m) => m.connection.lost)")
+        banner = dpage.locator('#banner').inner_text()
+        broken.discard(unreached)
+        ctx.unroute(plex_server)
+        dpage.evaluate(connection_back)
+        settings(dpage, {'reportPlays': reports})
+        check('downloads: with the server out of reach, a download that won\'t play from the phone is skipped, and the connection\'s taken as gone, the banner saying so',
+              lost and 'Can’t reach' in banner, f'lost: {lost}, banner: {banner!r}')
         player(dpage, 'p.pause()')
         # (The page opened again, as the app is: what didn't play from the
         # phone this time is forgotten.)
@@ -7030,7 +7106,25 @@ with sync_playwright() as pw:
         not_here = player(dpage, '({ index: p.index, local: p.deck.local })')
         check('downloads: ...and one that isn\'t on the phone, the same: the next one that is plays',
               not_here['local'] and dpage.locator('.toast', has_text='No connection').count() > 0, json.dumps(not_here))
+
+        # One waiting for the connection, paused (loaded paused, as the
+        # sleep timer leaves the next track, or paused as it waits), that's
+        # on the phone meanwhile (downloaded again, or the app's only now
+        # said so): it's loaded from there, where it waits, and plays once
+        # played, rather than waiting for the server.
+        player(dpage, 'p.pause()')
+        player(dpage, '(p.load(6, { autoplay: false }), 0)')
+        paused_hold = wait_for(lambda: player(dpage, "p.held?.qid === p.current?.qid && p.index === 6 && p.state === 'paused'"), 10, 0.1)
         dpage.evaluate('(id) => window.__dl.finish(id)', sunday)
+        wait_for(lambda: player(dpage, '!p.held && p.deck.local'), 5, 0.1)
+        ready = player(dpage, '({ index: p.index, local: p.deck.local, held: !!p.held, state: p.state })')
+        player(dpage, 'p.play()')
+        wait_for(lambda: player(dpage, "p.state === 'playing' && p.index === 6 && p.deck.local"), 5, 0.1)
+        played = player(dpage, '({ index: p.index, local: p.deck.local, state: p.state })')
+        check('downloads: ...one waiting for the connection, paused, that\'s on the phone meanwhile, is loaded from there, and plays from there once played',
+              paused_hold and ready['local'] and not ready['held'] and ready['state'] == 'paused' and ready['index'] == 6
+              and played['state'] == 'playing' and played['local'],
+              f'held paused: {paused_hold}, then {json.dumps(ready)}, played: {json.dumps(played)}')
         player(dpage, 'p.pause()')
 
         # Back online, the page is the server's again.

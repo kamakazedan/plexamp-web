@@ -3,7 +3,7 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
-## 0.41.6 - 2026-12-03
+## 0.41.8 - 2026-12-03
 
 ### Fixed
 
@@ -12,6 +12,22 @@ you're running is shown in **Settings › About**.
   and **Settings › Downloads** showed "nullnull" above what downloads use
   when the phone couldn't say how much space it has. Now only the button,
   and only what downloads use, are shown.
+
+## 0.41.7 - 2026-12-03
+
+### Fixed
+
+- **A track waiting for the connection didn't play from the phone in the
+  Android app.** One that was paused while it waited went on waiting for
+  your server even once the app said it was downloaded, and pressing play
+  only asked the server again. One whose stream kept dropping, with
+  **Play downloads** on **Only offline**, waited the same way once the
+  server stopped answering, then was skipped for the next downloaded track.
+  Now either plays from the phone at once, from where it was.
+- **A download that won't play, with your server out of reach, now says
+  the connection's gone.** It was skipped, saying so, but the banner
+  didn't show, and a next track that isn't on the phone then waited 8
+  seconds before the player moved on to one that is.
 
 ## 0.41.5 - 2026-12-02
 
