@@ -2,8 +2,8 @@
 import './debug.js';
 import { app, setSource, on, proxyUri, serverFor } from './state.js';
 import { listServers, pickConnection, routeRank, ROUTE_KINDS } from './plex.js';
-import { route, startRouter, navigate, goTab, parseHash, refresh, refreshQuietly, dropCached, outdateCached, overlayDepth } from './router.js';
-import { h, icon } from './ui.js';
+import { route, startRouter, navigate, goTab, parseHash, refresh, refreshQuietly, dropCached, outdateCached, overlayDepth, retryFailed, describeError, TAB_ROOTS } from './router.js';
+import { h, icon, backHeader, spinner, errorState, checkPictures } from './ui.js';
 import { player } from './player.js';
 import { initBackdrop } from './backdrop.js';
 import { initPlayerBar } from './nowplaying.js';
@@ -33,7 +33,7 @@ import { startSync } from './sync.js';
 import { startMissingSync } from './missingsync.js';
 import { readFeatures } from './features.js';
 import { watchOffline } from './offline.js';
-import { startDownloads, hasDownloads } from './downloads.js';
+import { startDownloads, hasDownloads, downloads, offlineNow, networkNow } from './downloads.js';
 import { connection, connectionLost, connectionBack, unreachable } from './connection.js';
 import './outbox.js';
 
@@ -145,7 +145,35 @@ function onRouteChange({ route: r, tab, key, same }) {
   requestAnimationFrame(() => {
     syncCurrent();
     refreshRows(); // a kept page, after the rating system changed
+    checkPictures(); // (a kept page's, asked for again: see ui.js)
   });
+}
+
+// ---------- a page loading, or that couldn't be loaded ----------
+
+const isRoot = (path) => Object.values(TAB_ROOTS).includes(path);
+
+// A page still loading with nothing on it yet (see the router): the way
+// back, and that it's coming; or, with your server out of reach (now, or
+// once that's known), that it can't be had now (it still comes, if the
+// server answers after all, and it's loaded again once it's back).
+function pageLoading({ path, route: r }) {
+  if (r?.bare) return null;
+  const el = h('div.page-loading');
+  const paint = () =>
+    el.replaceChildren(
+      ...[isRoot(path) ? null : backHeader(''), offlineNow() ? errorState(describeError({ network: true })) : spinner()].filter(Boolean),
+    );
+  paint();
+  connection.addEventListener('lost', paint);
+  return { el, stop: () => connection.removeEventListener('lost', paint) };
+}
+
+// A page that couldn't be loaded: why, and Try again where it could be had
+// later; with nothing else on it, the way back too.
+function pageFailed({ err, path, bare, retry }) {
+  const box = errorState(describeError(err), unreachable(err) || err?.status === 429 ? retry : null);
+  return bare && !isRoot(path) ? h('div.page-failed', null, backHeader(''), box) : box;
 }
 
 const where = (kind) => (kind === 'proxy' ? 'this container’s /pms/ proxy' : `a ${kind} address`);
@@ -170,21 +198,38 @@ const pinned = (src) => src.kind === 'proxy' && !src.connections?.length;
 // working). And when it answers only remotely, whether a better route works
 // now (back home, or this container's proxy). A route found once another
 // server or library has been chosen meanwhile is let go.
-// (One at a time: asked again while it's asking, it's that one's answer.)
+// (One at a time: asked again while it's asking, it's that one's answer.
+// But asked `fresh` (the phone's on another network since, say), it's asked
+// again at once, and the one under way is let go: its answer may be the
+// old network's.)
 let ensuring = null;
-function ensureConnection() {
-  ensuring ||= checkConnection().finally(() => {
+let asking = 0; // the check under way, by number
+let checkedAt = 0;
+// Asked again as the app's shown again, once it hasn't been for this long;
+// and this long after the phone's on another network.
+const ASK_SHOWN_MS = 60000;
+const NETWORK_SETTLE_MS = 1000;
+function ensureConnection({ fresh = false } = {}) {
+  if (ensuring && !fresh) return ensuring;
+  const n = ++asking;
+  const check = checkConnection(() => n !== asking).finally(() => {
+    if (n !== asking) return;
     ensuring = null;
+    checkedAt = Date.now();
   });
-  return ensuring;
+  ensuring = check;
+  return check;
 }
 
-async function checkConnection() {
+// (`letGo()`: whether it's been asked again afresh since, that check's
+// answer counting instead.)
+async function checkConnection(letGo) {
   const src = app.source;
   if (!src || !app.server) return;
   let gone = true;
   try {
     await app.server.checkIdentity({ timeout: 5000, cache: 'no-store' });
+    if (letGo()) return;
     debugLog('connection', `${src.serverName} answers at ${where(src.kind)}`);
     connectionBack();
     if (bannerKind === 'connection') hideBanner();
@@ -192,7 +237,7 @@ async function checkConnection() {
     if (pickable(src) && !pinned(src) && rank(src.kind) > 0) {
       bestRoute(src)
         .then((conn) => {
-          if (!conn || rank(conn.kind) >= rank(src.kind) || app.source !== src) return;
+          if (!conn || rank(conn.kind) >= rank(src.kind) || app.source !== src || letGo()) return;
           debugLog('connection', `${src.serverName} also answers at ${where(conn.kind)}: switched to it`);
           setSource({ ...src, uri: conn.uri, kind: conn.kind, token: conn.srv.token, connections: conn.srv.connections });
         })
@@ -200,6 +245,7 @@ async function checkConnection() {
     }
     return;
   } catch (err) {
+    if (letGo()) return;
     const why = err.other ? 'another server answered there' : err.unreadable ? 'what answered wasn’t Plex' : err.status || 'network error';
     debugLog('connection', `${src.serverName} didn’t answer (${why}); looking for another address`, 'warn');
     if (err.status === 401) {
@@ -213,7 +259,7 @@ async function checkConnection() {
   if (pickable(src)) {
     try {
       const conn = await bestRoute(src);
-      if (app.source !== src) return;
+      if (app.source !== src || letGo()) return;
       if (conn) {
         debugLog('connection', `switched ${src.serverName} to ${where(conn.kind)}`);
         setSource({ ...src, uri: conn.uri, kind: conn.kind, token: conn.srv.token, connections: conn.srv.connections });
@@ -225,7 +271,7 @@ async function checkConnection() {
       /* fall through to the banner */
     }
   }
-  if (app.source !== src) return;
+  if (app.source !== src || letGo()) return;
   if (!gone) {
     showBanner(`Can’t reach ${src.serverName}.`, 'Try again', () => ensureConnection(), 'connection');
     return;
@@ -257,10 +303,20 @@ connection.addEventListener('lost', () => {
   askAgain = setInterval(() => (app.server ? ensureConnection() : clearInterval(askAgain)), 30000);
   // (Another way to it, it may be: off the home network, say.)
   ensureConnection();
+  // Pictures from the phone, or their icons (ui.js); Home with what's on the
+  // phone (home.js).
+  checkPictures();
+  outdateCached((p) => p === '/');
+  refreshIfIdle((p) => p === '/');
 });
 connection.addEventListener('back', () => {
   clearInterval(askAgain);
   if (bannerKind === 'connection') hideBanner();
+  // What waited for the server, or couldn't be had from it, asked again.
+  checkPictures({ back: true });
+  retryFailed();
+  outdateCached((p) => p === '/');
+  refreshIfIdle((p) => p === '/');
 });
 window.addEventListener('offline', () => app.server && connectionLost());
 
@@ -270,12 +326,32 @@ function showBanner(text, action, onAction, kind = '') {
   b.replaceChildren(h('span', null, text), h('button.banner-action', { type: 'button', onclick: onAction }, action));
   b.hidden = false;
   bannerKind = kind;
+  fitBanner();
 }
 
 function hideBanner() {
   document.getElementById('banner').hidden = true;
   bannerKind = '';
+  fitBanner();
 }
+
+// Pages kept clear of the banner while it shows, rather than under it (its
+// top and the way back): moved down by its height (app.css, --banner-h),
+// less the top of the screen the page keeps clear itself (the status bar),
+// and again as that changes (a longer message, a narrower window). Scrolled
+// down a page, what's on screen stays where it is.
+let bannerShift = 0;
+function fitBanner() {
+  const b = document.getElementById('banner');
+  const root = document.documentElement.style;
+  if (!b || b.hidden || !b.offsetHeight) root.removeProperty('--banner-h');
+  else root.setProperty('--banner-h', `max(0px, calc(${b.offsetHeight}px - var(--safe-t)))`);
+  const main = document.getElementById('main');
+  const shift = (main && parseFloat(getComputedStyle(main).paddingTop)) || 0;
+  if (shift !== bannerShift && window.scrollY > 0) window.scrollBy(0, shift - bannerShift);
+  bannerShift = shift;
+}
+if (window.ResizeObserver && document.getElementById('banner')) new ResizeObserver(fitBanner).observe(document.getElementById('banner'));
 
 // ---------- live updates ----------
 
@@ -378,7 +454,7 @@ function boot() {
   // Playlists downloaded to the phone, in the Android app.
   startDownloads();
 
-  startRouter({ mainEl: document.getElementById('main'), changed: onRouteChange });
+  startRouter({ mainEl: document.getElementById('main'), changed: onRouteChange, loading: pageLoading, failed: pageFailed });
 
   if (app.server) {
     // Signed in with the offline password: till plex.tv answers again (offline.js).
@@ -410,8 +486,40 @@ function boot() {
   on('source', () => app.server && startSync());
   on('source', () => app.server && startMissingSync());
   on('source', () => app.server && readFeatures({ force: true }));
-  // (Read again as the app's shown again, now and then.)
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && app.server && readFeatures());
+  // (Read again as the app's shown again, now and then. And the server
+  // asked again at once, where it was out of reach (a phone can cut an app
+  // off the network while it's out of sight), or hasn't been asked for a
+  // while (the phone may be somewhere else now).)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !app.server) return;
+    readFeatures();
+    if (connection.lost || Date.now() - checkedAt > ASK_SHOWN_MS) ensureConnection({ fresh: true });
+  });
+  // The phone on another network (out of the house, from Wi-Fi to mobile
+  // data, say): the way the app has to the server may not work from there
+  // (its address at home), and nothing says so till what's asked of it is
+  // given up on, so it's asked at once (once the network's settled).
+  let network = networkNow();
+  let networkSoon = 0;
+  const networkChanged = () => {
+    const now = networkNow();
+    const other = (k) => now[k] !== null && network[k] !== null && now[k] !== network[k];
+    const moved = other('metered') || other('kind');
+    network = { metered: now.metered ?? network.metered, kind: now.kind ?? network.kind };
+    if (!moved || !app.server) return;
+    clearTimeout(networkSoon);
+    networkSoon = setTimeout(() => app.server && ensureConnection({ fresh: true }), NETWORK_SETTLE_MS);
+  };
+  downloads.addEventListener('change', networkChanged);
+  navigator.connection?.addEventListener?.('change', networkChanged);
+  // Pictures from the phone that weren't known to be there (ui.js), as
+  // what's downloaded changes (a moment after, as it changes often while
+  // it downloads).
+  let picturesSoon = 0;
+  downloads.addEventListener('change', () => {
+    clearTimeout(picturesSoon);
+    picturesSoon = setTimeout(checkPictures, 500);
+  });
   // Artist and album pages are built with the MusicBrainz ones: those kept
   // to go back to are built again once one changes.
   on('features', (e) => e?.mb && dropCached((p) => p.startsWith('/artist/') || p.startsWith('/album/')));
@@ -419,7 +527,7 @@ function boot() {
   on('source', () => app.server && isAdmin().catch(() => {}));
   on('source', () => app.server && watchOffline());
 
-  window.addEventListener('online', () => app.server && ensureConnection());
+  window.addEventListener('online', () => app.server && ensureConnection({ fresh: true }));
   window.addEventListener('unhandledrejection', (e) => {
     if (e.reason?.aborted) e.preventDefault();
   });

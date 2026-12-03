@@ -57,7 +57,7 @@ import { copyText, toCsv } from '../missing.js';
 import { clearSelection } from '../selection.js';
 import { sortChoices, sortedOrder, restoreOrder, saveOrder } from '../sorting.js';
 import { unreachable } from '../connection.js';
-import { isDownloaded, offlineNow } from '../downloads.js';
+import { isDownloaded, offlineNow, askOrPhone, downloadedCover } from '../downloads.js';
 import { downloadLine, offlinePlaylistView } from './downloads.js';
 
 function actionButtons(buttons) {
@@ -1211,8 +1211,9 @@ async function shrinkPicture(file) {
 // a pencil sits over it (on a computer, when the pointer is over it), which
 // opens the choice of picture: upload one, go back to one it had, or to the
 // one Plex makes. `load` fetches the item again once its picture changes.
-function pictureBox(path, { what, id, title, load, onChanged }) {
-  let current = art(path, { size: 480, cls: 'hero-art', fallback: 'list' });
+// (`phone`: another picture of it on the phone, as art() has it.)
+function pictureBox(path, { what, id, title, load, onChanged, phone = null }) {
+  let current = art(path, { size: 480, cls: 'hero-art', fallback: 'list', phone });
   // (Its click, from the sheet, mustn't reach the box: that would open the
   // sheet again.)
   const input = h('input.picture-input', { type: 'file', accept: 'image/*', tabindex: '-1', 'aria-hidden': 'true', onclick: (e) => e.stopPropagation() });
@@ -1231,7 +1232,7 @@ function pictureBox(path, { what, id, title, load, onChanged }) {
     const fresh = await load().catch(() => null);
     const next = fresh ? fresh.thumb || fresh.composite : null;
     if (fresh) onChanged?.(fresh);
-    const el = art(next, { size: 480, cls: 'hero-art', fallback: 'list' });
+    const el = art(next, { size: 480, cls: 'hero-art', fallback: 'list', phone });
     current.replaceWith(el);
     current = el;
   }
@@ -1320,8 +1321,9 @@ function pictureBox(path, { what, id, title, load, onChanged }) {
 
 export async function playlistView({ el, params, onDispose, onHide }) {
   // Downloaded to the phone (the Android app), and the server can't be
-  // reached: as it was downloaded.
-  const offline = () => offlinePlaylistView({ el, id: params.id, onDispose });
+  // reached, or is slow to answer: as it was downloaded (the server's, once
+  // it's answered: see askOrPhone and offlinePlaylistView).
+  const offline = (later = null) => offlinePlaylistView({ el, id: params.id, onDispose, later });
   if (offlineNow() && isDownloaded(params.id)) return offline();
   const s = app.server;
   const hash = location.hash;
@@ -1334,9 +1336,9 @@ export async function playlistView({ el, params, onDispose, onHide }) {
   // before.)
   let found;
   try {
-    found = await Promise.all([s.playlist(params.id), sharingOn() ? sharesSoon() : []]);
+    found = await askOrPhone(Promise.all([s.playlist(params.id), sharingOn() ? sharesSoon() : []]), () => isDownloaded(params.id));
   } catch (err) {
-    if (isDownloaded(params.id) && unreachable(err)) return offline();
+    if (isDownloaded(params.id) && unreachable(err)) return offline(err.later);
     throw err;
   }
   const [pl, shares] = found;
@@ -1387,6 +1389,9 @@ export async function playlistView({ el, params, onDispose, onHide }) {
       pl.composite = fresh.composite;
       dropCached((p) => p === '/' || p === '/playlists' || p === '/library/playlists');
     },
+    // (Downloaded: its first album's cover, from the phone, where its own
+    // picture can't be had.)
+    phone: () => downloadedCover(pl.ratingKey),
   });
   // (Shared, or not shared any more: this page again.)
   const sharingChanged = () => pageAgain(el, `/playlist/${pl.ratingKey}`);

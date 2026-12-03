@@ -11,7 +11,7 @@ import { importPicker, backUpPlaylists } from './playlistfiles.js';
 import { sharingOn, sharesSoon, invitations } from '../sharing.js';
 import { invitationRows } from './share.js';
 import { unreachable } from '../connection.js';
-import { hasDownloads, offlineNow } from '../downloads.js';
+import { hasDownloads, offlineNow, askOrPhone } from '../downloads.js';
 import { offlinePlaylistsView, elsewhereSections } from './downloads.js';
 
 // ---------- Browsing the library (in Search) ----------
@@ -498,14 +498,15 @@ function playlistsMenu() {
 }
 
 export async function playlistsView({ el, onDispose }) {
-  // The server can't be reached, in the Android app with playlists
-  // downloaded: those.
+  // The server can't be reached, or is slow to answer, in the Android app
+  // with playlists downloaded: those (the server's, once it's answered: see
+  // askOrPhone and offlinePlaylistsView).
   if (offlineNow() && hasDownloads()) return offlinePlaylistsView({ el, onDispose });
   let found;
   try {
-    found = await Promise.all([app.server.playlists(playlistScope()), sharingOn() ? sharesSoon() : null]);
+    found = await askOrPhone(Promise.all([app.server.playlists(playlistScope()), sharingOn() ? sharesSoon() : null]), hasDownloads);
   } catch (err) {
-    if (hasDownloads() && unreachable(err)) return offlinePlaylistsView({ el, onDispose });
+    if (hasDownloads() && unreachable(err)) return offlinePlaylistsView({ el, onDispose, later: err.later });
     throw err;
   }
   const [pls] = found;

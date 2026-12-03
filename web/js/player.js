@@ -18,7 +18,7 @@ import { loudnessOf, audibleSpan, followsOnAlbum, canFade } from './transitions.
 import { Prefetcher, cachedLoader, recordingLoader, LONG_FORM_MS } from './prefetch.js';
 import { connection, connectionLost, connectionBack, serverAnswers } from './connection.js';
 import { keepPlayed, flush } from './outbox.js';
-import { downloads, downloadsKnown, whenDownloadsKnown, keepsDownloads, localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl } from './downloads.js';
+import { downloads, downloadsKnown, whenDownloadsKnown, keepsDownloads, localUrl, isLocal, notPlayable, playableHere, phoneOnly, phoneUrl, phoneThumbUrl, phoneCover, coverOnPhone } from './downloads.js';
 
 // (Tracks at least this long count as long-form: see prefetch.js, which
 // this module imports, so it's kept there.)
@@ -583,7 +583,11 @@ class Player extends EventTarget {
     });
     if (app.settings.playbackSpeed) this.speed = Number(app.settings.speed) || 1;
     // What's on the phone changed (the Android app: see downloads.js).
-    downloads.addEventListener('change', () => this.downloadsChanged());
+    downloads.addEventListener('change', () => {
+      this.downloadsChanged();
+      // (The cover the lock screen shows, now on the phone.)
+      if (this.current && this.sessionCover(this.current) !== this.sessionArt) this.updateMediaSession();
+    });
   }
 
   // ---------- getters ----------
@@ -3092,16 +3096,27 @@ class Player extends EventTarget {
     set('seekforward', (d) => this.skipBy(d.seekOffset || Number(app.settings.skipForward) || 30));
   }
 
+  // The cover the lock screen and notification show, where it's on the
+  // phone (the Android app: downloads.js): a downloaded track's (there with
+  // no connection, and not fetched over mobile data), and another server's
+  // ('' where it can't be had). Otherwise null: the server's.
+  sessionCover(t) {
+    const theirs = phoneThumbUrl(t.thumb);
+    if (theirs !== null) return theirs;
+    return (coverOnPhone(t) && phoneCover(t.thumb)) || null;
+  }
+
   updateMediaSession() {
     const ms = navigator.mediaSession;
     if (!ms || typeof MediaMetadata === 'undefined') return;
     const t = this.current;
+    // (As it is now: see the downloads' change, in the constructor.)
+    const phone = t ? this.sessionCover(t) : null;
+    this.sessionArt = phone;
     if (!t || !app.server || app.settings.mediaSession === false) {
       ms.metadata = null;
       return;
     }
-    // (Another server's cover, kept on the phone: from there, where it is.)
-    const phone = phoneThumbUrl(t.thumb);
     const art = (n) => ({ src: phone ?? app.server.art(t.thumb, n), sizes: `${n}x${n}`, type: 'image/jpeg' });
     ms.metadata = new MediaMetadata({
       title: t.title,

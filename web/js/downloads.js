@@ -21,7 +21,7 @@
 // phoneTracks), which this server never hears of.
 import { app, on, proxyUri } from './state.js';
 import { defaultDeviceName, normTrack } from './plex.js';
-import { connection } from './connection.js';
+import { connection, inTime, SLOW_MS } from './connection.js';
 import { debugLog } from './debug.js';
 
 const bridge = () => window.plexampAndroid?.downloads || null;
@@ -53,6 +53,20 @@ function nowKnown() {
 export const downloadsKnown = () => known || !bridge();
 export const whenDownloadsKnown = () => (downloadsKnown() ? Promise.resolve() : answered);
 
+// What a page asks the server (`asked`), where it has something of its own
+// to show without it (`here()`, once the app's said what's on the phone):
+// waited for as such a page waits (see connection.js inTime), so the page
+// can show what's on the phone instead where it's slow to answer. (The
+// server's answer before the app's is taken as it is.)
+export async function askOrPhone(asked, here) {
+  const since = performance.now();
+  asked.catch(() => {});
+  const first = await Promise.race([whenDownloadsKnown().then(() => false), asked.then(() => true, () => false)]);
+  if (first) return asked;
+  await whenDownloadsKnown();
+  return here() ? inTime(asked, Math.max(0, SLOW_MS - (performance.now() - since))) : asked;
+}
+
 // Whether downloads can be had here: in the Android app, signed in with
 // Plex (not the offline password, whose sign-in can't reach the server).
 export const downloadsHere = () => !!bridge() && !!app.auth?.token && !app.auth.offline;
@@ -77,6 +91,19 @@ export const downloadedInFull = (playlistId, server = null) => {
 
 // Whether anything's on the phone: this server's, or another's.
 export const hasDownloads = () => !!state?.playlists?.length || others.length > 0;
+
+// A downloaded playlist's picture on the phone (its first album's cover, as
+// the app gives it), by the server's name for it, or null: to show where
+// its own picture, which the app doesn't keep, can't be had.
+export const downloadedCover = (playlistId, server = null) => {
+  const list = server ? otherServer(server)?.playlists : state?.playlists;
+  const cover = list?.find((x) => x.id === String(playlistId))?.cover;
+  return typeof cover === 'string' && cover.startsWith('/') ? cover : null;
+};
+
+// Whether a track's cover is on the phone: it's downloaded (its album's
+// cover comes with it).
+export const coverOnPhone = (track) => !!bridge() && !!track?.id && (phoneOnly(track) || saved.has(String(track.id)));
 
 // Each other server's downloads: [{ server, name, playlists, syncedAt }], by
 // name (null where the app hasn't been told it yet).
@@ -266,6 +293,12 @@ export function phoneThumbUrl(thumb) {
 
 // On mobile data: as the app says (Android knows), or as the browser does.
 const onMobileData = () => (typeof state?.metered === 'boolean' ? state.metered : navigator.connection?.type === 'cellular');
+
+// The network the phone's on, as far as it's known: on mobile data or not,
+// as the app says, and its kind, as the browser does (where it can): one
+// that changes (from Wi-Fi to mobile data, say) is another network (app.js
+// asks the server again). (null: not known.)
+export const networkNow = () => ({ metered: typeof state?.metered === 'boolean' ? state.metered : null, kind: navigator.connection?.type ?? null });
 
 // Whether the server can't be reached now, as far as the app knows.
 export const offlineNow = () => connection.lost || navigator.onLine === false;

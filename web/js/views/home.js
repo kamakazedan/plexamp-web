@@ -7,6 +7,9 @@ import { openSourceSheet } from './settings.js';
 import { live } from '../live.js';
 import { homeLayout, sectionById, PERIODS, GAPS } from '../home-sections.js';
 import { placeholderArtist } from '../releases.js';
+import { keepsDownloads, offlineNow, whenDownloadsKnown } from '../downloads.js';
+import { SLOW_MS, waitsForServer, untilLost } from '../connection.js';
+import { phoneShelf } from './downloads.js';
 
 const lastPlayed = (m) => m.lastViewedAt || 0;
 const recency = (m) => lastPlayed(m) || m.updatedAt || m.addedAt || 0;
@@ -29,10 +32,15 @@ export async function homeView({ el, onUpdate, onDispose }) {
   const s = app.server;
   const src = app.source;
   const sec = src.sectionKey;
-  el.append(
-    pageHeader(src.sectionTitle, { subtitle: `on ${src.serverName}`, onSubtitle: openSourceSheet }),
-    h('div.scan-status', { role: 'status' }, h('span.scan-dot'), h('span.scan-text', null, live.scanning?.title || '')),
-  );
+  const status = h('div.scan-status', { role: 'status' }, h('span.scan-dot'), h('span.scan-text', null, live.scanning?.title || ''));
+  el.append(pageHeader(src.sectionTitle, { subtitle: `on ${src.serverName}`, onSubtitle: openSourceSheet }), status);
+
+  // What's downloaded (the Android app), first, while your server can't be
+  // reached: out of reach, or slow to answer as Home's opened. It goes once
+  // Home's brought up to date from the server.
+  const phone = keepsDownloads() ? phoneShelf(onDispose) : null;
+  const showPhone = () => phone && !phone.el.parentNode && status.after(phone.el);
+  const phoneShown = () => !!phone?.el.parentNode && phone.has();
 
   const layout = homeLayout();
   const blocks = layout.order
@@ -58,15 +66,38 @@ export async function homeView({ el, onUpdate, onDispose }) {
   // (Once the server's answered, what said it couldn't be reached goes.)
   const paintEmpty = (results) => {
     if (results.some((r) => r.status === 'fulfilled')) el.querySelector(':scope > .error-state')?.remove();
-    if (blocks.some((b) => b.el.parentNode === el)) empty.remove();
+    if (blocks.some((b) => b.el.parentNode === el) || phoneShown()) empty.remove();
     else if (!empty.parentNode && !el.querySelector(':scope > .error-state')) el.append(empty);
   };
+  // (A section the server answered for: not one that needs nothing of it.)
+  const fromServer = (results) => results.some((r, i) => r.status === 'fulfilled' && !blocks[i].local);
 
   // Every section loaded, with what they share asked for once. `again`:
   // brought up to date (new music, a playlist changed), in place: see block.
+  // Your server out of reach: what's on the phone, and the sections as they
+  // are (any still to come go, and come back once it's back: see app.js),
+  // and nothing's asked of it (null).
   const loadAll = async (again) => {
+    if (offlineNow()) {
+      await whenDownloadsKnown();
+      showPhone();
+      for (const b of blocks) b.skip();
+      if (phoneShown()) empty.remove();
+      return null;
+    }
     const data = shared(s, sec);
-    const results = await Promise.allSettled(blocks.map((b) => b.load(data, again)));
+    let answered = false;
+    const loads = blocks.map((b) => {
+      const load = b.load(data, again);
+      if (!b.local) load.then(() => (answered = true), () => {});
+      return load;
+    });
+    // (Slow to answer as Home's opened, and not known to be just slow: see
+    // connection.js inTime.)
+    const slow = !again && phone && !waitsForServer() ? setTimeout(() => !answered && showPhone(), SLOW_MS) : 0;
+    const results = await Promise.allSettled(loads);
+    clearTimeout(slow);
+    if (again && fromServer(results)) phone?.el.remove();
     if (again) paintEmpty(results);
     return results;
   };
@@ -93,8 +124,14 @@ export async function homeView({ el, onUpdate, onDispose }) {
   onDispose?.(() => (gone = true));
 
   const results = await run(false);
+  // (Out of reach with nothing on the phone, or nothing the server could
+  // answer: as any page that needs it.)
+  if (!results) {
+    if (!phoneShown()) throw Object.assign(new Error('Offline'), { network: true });
+    return;
+  }
   const failed = results.filter((r) => r.status === 'rejected');
-  if (blocks.length && failed.length === results.length) throw failed[0].reason;
+  if (blocks.length && failed.length === results.length && !phoneShown()) throw failed[0].reason;
   paintEmpty(results);
 }
 
@@ -107,15 +144,21 @@ export async function homeView({ el, onUpdate, onDispose }) {
 // fails for keeps what it had (a busy server can fail one mid-scan), and so
 // does one that comes back empty while Plex is scanning (it's looked at
 // again when the scan's done). So nothing jumps about while it scans.
+//
+// (`local`: it needs nothing of the server to show. One that does isn't
+// waited for once the server's known to be out of reach: see untilLost.)
 function block(id, view, ctx) {
   const titleOf = () => view.title?.(ctx) || sectionById(id).title;
   const el = h('section.block', { dataset: { section: id } }, sectionHeader(titleOf()), skeletonShelf(4, view.wide));
   let shown = null; // what's on screen: { sig, title, href, head, content }
-  const b = { el, place: () => {} };
+  const b = { el, place: () => {}, local: !!view.local };
+  // (Not loaded, the server out of reach: it goes till it is.)
+  b.skip = () => !shown && el.remove();
   b.load = async (data, again = false) => {
     let result;
     try {
-      result = await view.load({ ...ctx, data });
+      const load = view.load({ ...ctx, data });
+      result = await (b.local ? load : untilLost(load));
     } catch (err) {
       if (!shown) el.remove();
       throw err;
@@ -331,6 +374,7 @@ const SECTION_VIEWS = {
   // Radio from the whole library, like Plexamp's stations.
   stations: {
     wide: true,
+    local: true,
     async load({ src }) {
       const tile = (name, title, subtitle, onClick) =>
         h(

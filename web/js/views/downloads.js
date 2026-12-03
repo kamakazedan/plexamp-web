@@ -4,12 +4,12 @@
 // downloading a playlist from its page; offline, the playlists on the phone,
 // to play; and another server's, here or offline.
 import { app, playlistScope } from '../state.js';
-import { navigate, refresh, dropCached } from '../router.js';
+import { navigate, refresh, dropCached, overlayDepth } from '../router.js';
 import { connection } from '../connection.js';
 import { normTrack } from '../plex.js';
 import { playList, playPlaylist } from '../actions.js';
 import { trackRow, numberedList, playlistArt, downloadedMark } from '../components.js';
-import { h, icon, iconButton, art, card, grid, row, sheet, toast, hideToast, fmt, backHeader, pageHeader, sectionHeader, choiceRow, confirmAction, errorState, emptyState, pagedList } from '../ui.js';
+import { h, icon, iconButton, art, card, grid, shelf, row, sheet, toast, hideToast, fmt, backHeader, pageHeader, sectionHeader, choiceRow, confirmAction, errorState, emptyState, pagedList } from '../ui.js';
 import {
   downloads,
   downloadsHere,
@@ -296,7 +296,7 @@ export async function downloadsView({ el, onDispose }) {
     const el = h(
       'div.row.dl-row',
       null,
-      h('a.row-link', { href: `#/playlist/${p.id}` }, art(p.cover, { size: 52, fallback: 'list' }), h('div.row-main', null, h('div.row-title', null, p.title), sub, bar)),
+      h('a.row-link', { href: `#/playlist/${p.id}` }, art(p.cover, { size: 52, fallback: 'list', onPhone: true }), h('div.row-main', null, h('div.row-title', null, p.title), sub, bar)),
       iconButton('trash', `Remove ${p.title} from this phone`, () => askRemove(p), { cls: 'dl-remove' }),
     );
     return { el, sub, bar, key: `${p.title}\n${p.cover || ''}` };
@@ -484,8 +484,11 @@ async function addPlaylists() {
 const asPlaylist = (p) => ({ ratingKey: p.id, title: p.title, leafCount: p.tracks, thumb: p.cover, playlistType: 'audio' });
 
 // Back online, a page shown offline is the server's again: at once if it's
-// on screen, or else the next time it's opened.
-function againOnline(el, path, onDispose) {
+// on screen, or else the next time it's opened. (`later`: the server's
+// answer the page didn't wait for, the server being slow: once it's come,
+// the server's too, unless it's been scrolled or something's open over it,
+// which isn't moved from under you.)
+function againOnline(el, path, onDispose, later = null) {
   const again = () => (el.isConnected ? refresh() : dropCached((p) => p === path));
   connection.addEventListener('back', again);
   window.addEventListener('online', again);
@@ -493,27 +496,64 @@ function againOnline(el, path, onDispose) {
     connection.removeEventListener('back', again);
     window.removeEventListener('online', again);
   });
+  later?.then(
+    () => {
+      if (!el.isConnected) dropCached((p) => p === path);
+      else if (window.scrollY <= 150 && !overlayDepth()) refresh();
+    },
+    () => {},
+  );
 }
 
-// A playlist's cards: this server's (`server` null), or another's, which
-// open and play as that server's, from the phone.
-function playlistCards(playlists, server = null) {
-  return grid(
-    playlists.map((p) => {
-      const c = card({
-        href: server ? phonePlaylistPath(server, p.id) : `/playlist/${p.id}`,
-        image: server ? phonePicture(p.cover, server) : p.cover,
-        title: p.title,
-        subtitle: fmt.count(p.saved, 'track', 'tracks'),
-        fallback: 'list',
-        onPlay: () => (server ? playFromPhone(server, p) : playPlaylist(asPlaylist(p))),
-        onShuffle: () => (server ? playFromPhone(server, p, { shuffle: true }) : playPlaylist(asPlaylist(p), { shuffle: true })),
-      });
-      c.querySelector('.card-art')?.append(downloadedMark(p.id, server));
-      return c;
-    }),
+// A downloaded playlist's card: this server's (`server` null), or another's,
+// which opens and plays as that server's, from the phone. (`subtitle`: other
+// than its tracks.)
+function phonePlaylistCard(p, server = null, subtitle = null) {
+  const c = card({
+    href: server ? phonePlaylistPath(server, p.id) : `/playlist/${p.id}`,
+    image: server ? phonePicture(p.cover, server) : p.cover,
+    // (Its cover's on the phone, as the app gives it.)
+    onPhone: !server,
+    title: p.title,
+    subtitle: subtitle || fmt.count(p.saved, 'track', 'tracks'),
+    fallback: 'list',
+    onPlay: () => (server ? playFromPhone(server, p) : playPlaylist(asPlaylist(p))),
+    onShuffle: () => (server ? playFromPhone(server, p, { shuffle: true }) : playPlaylist(asPlaylist(p), { shuffle: true })),
+  });
+  c.querySelector('.card-art')?.append(downloadedMark(p.id, server));
+  return c;
+}
+
+const playlistCards = (playlists, server = null) =>
+  grid(
+    playlists.map((p) => phonePlaylistCard(p, server)),
     { centered: true, cls: 'grid-playlists' },
   );
+
+// Home's "On this phone", while your server can't be reached (see home.js):
+// the playlists downloaded here, this server's, then any other's (which say
+// where they're from). Kept as they change; `has()`: whether there are any.
+export function phoneShelf(onDispose) {
+  const el = h('section.block.on-phone');
+  let key = '';
+  const lists = () => [
+    { server: null, playlists: (downloadState()?.playlists || []).filter((p) => p.saved > 0) },
+    ...otherDownloads().map((o) => ({ server: o.server, from: fromName(o), playlists: o.playlists.filter((p) => p.saved > 0) })),
+  ];
+  const paint = () => {
+    const all = lists();
+    const now = JSON.stringify(all.map((o) => [o.server, o.from, o.playlists.map((p) => [p.id, p.title, p.cover, p.saved])]));
+    if (now === key) return;
+    key = now;
+    const cards = all.flatMap((o) => o.playlists.map((p) => phonePlaylistCard(p, o.server, o.from)));
+    const line = cards.length ? shelf(cards) : null;
+    el.replaceChildren(...(line ? [sectionHeader('On this phone', '/playlists', null, line), line] : []));
+    el.hidden = !line;
+  };
+  paint();
+  downloads.addEventListener('change', paint);
+  onDispose?.(() => downloads.removeEventListener('change', paint));
+  return { el, has: () => lists().some((o) => o.playlists.length) };
 }
 
 // Another server's downloaded playlists, each server's under its name: for
@@ -538,9 +578,9 @@ export function elsewhereSections(onDispose) {
 }
 
 // Library › Playlists, offline: the playlists on the phone (the rest need
-// the server), and another server's, apart.
-export function offlinePlaylistsView({ el, onDispose }) {
-  againOnline(el, '/playlists', onDispose);
+// the server), and another server's, apart. (`later`: see againOnline.)
+export function offlinePlaylistsView({ el, onDispose, later = null }) {
+  againOnline(el, '/playlists', onDispose, later);
   const list = (downloadState()?.playlists || []).filter((p) => p.saved > 0);
   el.append(pageHeader('Playlists', { subtitle: 'On this phone' }));
   if (list.length) el.append(playlistCards(list));
@@ -558,8 +598,9 @@ async function playFromPhone(server, p, { shuffle = false } = {}) {
 }
 
 // A playlist's page, offline: its tracks on the phone, as it was downloaded.
-export async function offlinePlaylistView({ el, id, onDispose }) {
-  againOnline(el, `/playlist/${id}`, onDispose);
+// (`later`: see againOnline.)
+export async function offlinePlaylistView({ el, id, onDispose, later = null }) {
+  againOnline(el, `/playlist/${id}`, onDispose, later);
   const p = playlistOf(id);
   const kept = p ? await downloadedPlaylist(id) : null;
   // (Not here after all: as any page that needs the server is offline.)
@@ -573,6 +614,7 @@ export async function offlinePlaylistView({ el, id, onDispose }) {
     title: kept.playlist?.title || p.title,
     href: `/playlist/${id}`,
     picture: p.cover,
+    onPhone: true,
     tracks,
     line: h('div.hero-meta.dl-line.on', null, icon('downloaded', 18), h('span', null, 'Downloaded')),
     shuffle: () => playPlaylist(pl, { shuffle: true }),
@@ -621,7 +663,8 @@ export async function phonePlaylistView({ el, params, onDispose }) {
 
 // A downloaded playlist's page: its picture, title and length, a line of
 // what it is (`line`), Play and Shuffle, and its tracks.
-function keptPlaylistPage(el, onDispose, { title, href, picture, tracks, line, shuffle }) {
+// (`onPhone`: its picture's this server's, on the phone: see art().)
+function keptPlaylistPage(el, onDispose, { title, href, picture, onPhone = false, tracks, line, shuffle }) {
   const context = { title, href };
   const duration = tracks.reduce((n, t) => n + (t.duration || 0), 0);
   el.append(
@@ -629,7 +672,7 @@ function keptPlaylistPage(el, onDispose, { title, href, picture, tracks, line, s
     h(
       'section.hero.hero-album',
       null,
-      h('div.hero-art-box', null, art(picture, { size: 480, cls: 'hero-art', fallback: 'list' })),
+      h('div.hero-art-box', null, art(picture, { size: 480, cls: 'hero-art', fallback: 'list', onPhone })),
       h(
         'div.hero-info',
         null,
