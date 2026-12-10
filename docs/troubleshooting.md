@@ -33,7 +33,7 @@ Start with [debug mode](configuration.md#debug-mode): most problems show up in t
 | **A stutter now and then** | Turn on debug mode and note when it happens. A line like `waited 0.15 s for “Song”` means playback ran out of data: `as it comes from the server` points at the connection, `from memory` at the computer. No line means the player didn't wait: it's after the player (Bluetooth headphones, say). |
 | **"Can't play … Skipping." in converted tracks** | A stream that fails is tried again, and started again where it got to. If it keeps happening, the debug log says which part failed and what the server answered. |
 | **Playback stops when the phone locks** | Add the player to your home screen, and check the browser isn't held back by battery saving. |
-| **Smart crossfade doesn't fade** | It fades only songs that fade out: one that ends with a bang goes straight on to the next. It needs Plex's loudness analysis to tell (see [features.md](features.md#good-to-know)). **Always** fades every track. |
+| **Smart crossfade doesn't fade** | It fades only where a song gets quiet before it ends (as quiet as **Quiet endings** asks): one that ends with a bang goes straight on to the next. It needs Plex's loudness analysis to tell (see [features.md](features.md#good-to-know)); in the Android app, the tracks on the phone keep theirs for offline, once read from your server on a network downloads may use. **Always** fades every track. |
 | **The browser uses a lot of memory** | Open an issue with the browser, your library's size and what you were doing (in Firefox, `about:memory` helps). |
 
 ## Settings and lists

@@ -17,8 +17,8 @@ export const DEFAULT_SETTINGS = {
   quality: 'original', // 'original' or a transcode bitrate in kbps, e.g. '320'
   route: 'best', // to the server: 'best', 'container' or 'direct' (see plex.js ROUTE_RANKS)
   gapless: true,
-  fades: 'smart', // crossfade between tracks: off | smart (where the music fades out; not within albums, or where it ends cold) | always
-  fadeLength: 5, // seconds
+  fades: 'smart', // crossfade between tracks: off | smart (over a quiet ending, as long as it takes to die away; not within albums) | always
+  fadeLength: 5, // seconds (Always's fades)
   loudness: true, // loudness levelling: louder tracks turned down to match (player.js levelFor)
   loadAhead: 1, // tracks loaded in full ahead, into memory (prefetch.js); 0: off (the next starts loading shortly before it's due)
   keepPlayed: 1, // tracks kept in memory once played, to go back to (prefetch.js); 0: off

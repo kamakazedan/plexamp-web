@@ -34,6 +34,7 @@ import { startMissingSync } from './missingsync.js';
 import { readFeatures } from './features.js';
 import { watchOffline } from './offline.js';
 import { startDownloads, hasDownloads, downloads, offlineNow, networkNow } from './downloads.js';
+import { startLoudness } from './loudness.js';
 import { connection, connectionLost, connectionBack, unreachable } from './connection.js';
 import './outbox.js';
 
@@ -451,8 +452,11 @@ function boot() {
   // next time (the page on screen is brought up to date where that's chosen).
   on('source', ({ addressChanged }) => addressChanged && dropCached(() => true));
 
-  // Playlists downloaded to the phone, in the Android app.
+  // Playlists downloaded to the phone, in the Android app, and what the
+  // server's loudness analysis says of their tracks, kept for when it can't
+  // be reached (loudness.js).
   startDownloads();
+  startLoudness();
 
   startRouter({ mainEl: document.getElementById('main'), changed: onRouteChange, loading: pageLoading, failed: pageFailed });
 

@@ -57,7 +57,8 @@ web/
   js/state.js            the app's state and settings, signing out, and the events between modules
   js/plex.js             plex.tv sign-in, server discovery and routes, the Plex Media Server API
   js/player.js           queue, gapless playback and crossfades, conversion, play reporting, Play Together sync
-  js/transitions.js      where a track's music starts and ends (loudness analysis), album order, fade support
+  js/transitions.js      where a track's music starts and ends (loudness analysis), Smart's fade over a quiet ending, album order, fade support
+  js/loudness.js         each track's loudness analysis kept on this device: the tracks on the phone have theirs offline
   js/nowplaying.js       mini player, desktop transport bar, Now Playing screen
   js/together.js         Play Together: sessions, long-polling, the shared clock
   js/cast.js             Play on: Plex players through the service, AirPlay and Cast
