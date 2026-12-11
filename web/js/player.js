@@ -14,7 +14,8 @@ import { app, on } from './state.js';
 import { store, canPlayCodec, canPlayHlsNatively, isLossless, playbackId } from './plex.js';
 import { shuffleArray, toast } from './ui.js';
 import { debugLog, debugOn, megabytes, seconds } from './debug.js';
-import { loudnessOf, audibleSpan, followsOnAlbum, canFade } from './transitions.js';
+import { followsOnAlbum, canFade, audioStream, gainsFrom, quietChange } from './transitions.js';
+import { keptLoudness, learnLoudness, keepGains } from './loudness.js';
 import { Prefetcher, cachedLoader, recordingLoader, LONG_FORM_MS } from './prefetch.js';
 import { connection, connectionLost, connectionBack, serverAnswers } from './connection.js';
 import { keepPlayed, flush } from './outbox.js';
@@ -48,22 +49,9 @@ const FADE_STEP_MS = 40;
 // An element this close to where it's to be (seconds) is there already.
 const SEEK_SLACK = 0.3;
 const MAX_SKIP_IN = 20; // at most this much silence is skipped at the start of a track
-const MAX_QUIET_LEAD = 15; // a fade starts at most this long before the music ends, over a quiet ending
-const SMART_FADE_MIN = 2; // a fade over a quiet ending takes at least this long (or Crossfade length, if that's shorter)
-
-// Smart crossfade length: a fade that starts over a quiet ending (at
-// `from`, in `span`: see transitions.js audibleSpan) lasts until the track
-// is nearly silent, so the next one reaches full volume just as this one
-// fades away. Where it's nearly silent already, it's quick; where it never
-// gets that quiet before its music ends (at `end`), it lasts until then.
-// At least SMART_FADE_MIN seconds (or `set`, Crossfade length, if that's
-// shorter), and never past the end of the music.
-export function smartFade(span, from, end, set) {
-  const hushed = span?.quietFrom?.hushed;
-  const until = hushed == null ? end : Math.max(from, Math.min(end, hushed));
-  const least = Math.min(set, SMART_FADE_MIN);
-  return Math.min(end - from, MAX_QUIET_LEAD, Math.max(least, until - from));
-}
+// A track's loudness analysis that couldn't be had (the connection dropped a
+// moment, say) is asked for again after this long (ms).
+const LEARN_AGAIN_MS = 10000;
 const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
 // Apple's browsers (Safari, and every browser on an iPhone or iPad) let an
 // audio element start playback on its own only once it's played after a
@@ -278,15 +266,16 @@ export function levelFor(gains, useAlbum) {
 }
 
 // A track's gains (dB), from its full details; null if it isn't analysed.
+// Kept on this device (loudness.js): from there where they are, so a
+// downloaded track has them with no connection (and nothing's asked).
 export async function gainsOf(track) {
+  const kept = keptLoudness(track)?.gains;
+  if (kept !== undefined) return kept;
   // (Not another server's, played from the phone: this one hasn't got it.)
   const d = track?.id && app.server && !phoneOnly(track) ? await app.server.trackDetail(track.id) : null;
-  const stream = (d?.Media?.[0]?.Part?.[0]?.Stream || []).find((x) => x.streamType === 2);
-  const num = (v) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-  const loudness = num(stream?.loudness);
-  const trackGain = num(stream?.gain) ?? (loudness == null ? null : -18 - loudness);
-  const albumGain = num(stream?.albumGain);
-  return trackGain == null && albumGain == null ? null : { track: trackGain, album: albumGain };
+  const gains = gainsFrom(audioStream(d));
+  if (d) keepGains(track, gains);
+  return gains;
 }
 
 let hlsLoader = null;
@@ -306,6 +295,35 @@ function loadHls() {
     document.head.append(s);
   });
   return hlsLoader;
+}
+
+// What a change of track went by (see Player.nextPlan), for the log in
+// debug mode: as the next track starts.
+function planText(plan) {
+  const s = (x) => `${x.toFixed(1)} s`;
+  const from = plan.startAt ? `, from ${s(plan.startAt)} (the silence before its music skipped)` : '';
+  switch (plan.why) {
+    case 'quiet':
+      return `a crossfade over its quiet ending, ${s(plan.fade)} long (as long as it takes to die away)${from}`;
+    case 'always':
+      return `a crossfade over its last ${s(plan.fade)} (Always)`;
+    case 'cold':
+      return `it ends with a bang, so it plays out, and the next starts straight after${from}`;
+    case 'loud':
+      return `it doesn't go quiet enough (Quiet endings) before its music ends, so it plays out, and the next starts straight after${from}`;
+    case 'never':
+      return `Quiet endings is Never, so it plays out, and the next starts straight after${from}`;
+    case 'unknown':
+      return `how it ends isn't known (no loudness analysis from the server, nor kept here), so it plays out, and the next starts straight after${from}`;
+    case 'album':
+      return 'gaplessly: the next track on its album';
+    case 'off':
+      return 'gaplessly: Crossfade is off';
+    case 'no-fade':
+      return `straight on: this browser can't fade${from}`;
+    default:
+      return plan.kind;
+  }
 }
 
 let qidSeq = 1;
@@ -469,6 +487,7 @@ class Player extends EventTarget {
     this.readInFull = false;
     this.stallRetry = null; // the one loaded again after waiting for data too long (see watchStall)
     this.stallLimits = { ...STALL };
+    this.learnAgainMs = LEARN_AGAIN_MS; // (as stallLimits: tests make it shorter)
     this.stallLines = null; // debug mode: waits written this minute (see noteStall)
     this.restoredAt = 0;
     this.pendingSeek = null; // seconds, or a function returning seconds (see setPendingSeek)
@@ -508,6 +527,8 @@ class Player extends EventTarget {
     this.transitionTimer = null;
     this.fadeTimer = null;
     this.spans = new Map(); // track id -> where its music starts and ends, null if unknown
+    this.learning = new Set(); // track ids whose spans are being asked for (see learn)
+    this.learnAfter = new Map(); // track id -> when its span's asked for again, having failed (performance.now())
 
     this.decks.forEach((d, i) => this.bind(d, i));
     this.ahead = new Prefetcher(this); // loading ahead (Settings › Playback)
@@ -551,6 +572,7 @@ class Player extends EventTarget {
     on('source', ({ serverChanged }) => {
       if (!serverChanged) return;
       this.spans.clear();
+      this.learnAfter.clear();
       this.history = [];
       this.restore();
     });
@@ -1389,21 +1411,27 @@ class Player extends EventTarget {
   // ---------- transitions ----------
   // How the next track takes over, worked out afresh as the end nears:
   //   gapless  it starts as this one ends (albums, or with Crossfade off;
-  //            with "smart", a track that ends cold, or isn't analysed)
-  //   fade     it fades in as this one fades out, ending where this one's
-  //            music ends ("smart" skips the silence after it, and before
-  //            the next track's music starts, starts over a quiet ending
-  //            rather than waiting for it to play out, and never while
-  //            this one's still loud)
+  //            with "smart", a track that plays out: one that's loud to
+  //            the last, or never goes quiet enough, or whose ending isn't
+  //            known)
+  //   fade     it fades in as this one fades out: with "always", over
+  //            Crossfade length at the very end; with "smart", over a quiet
+  //            ending, from where this one's gone quiet enough (Quiet
+  //            endings), within its music's last 30 seconds, for as long as
+  //            the ending takes to die away (transitions.js quietChange)
   //   cut      straight on where the music ends: for browsers that can't
   //            fade (Safari on iPhone and iPad), and with "smart", where a
-  //            track that ends cold has silence after it
+  //            track that plays out has silence after it ("smart" skips
+  //            the silence after a track's music, and before the next one's)
   // The next track becomes the current one once the change is done, so its
   // clock then shows how much of it has played already.
-  // Returns { ni, next, kind, at, fade, startAt } or null; `at` is when the
-  // change starts (seconds into this track), `startAt` where the next track
-  // starts.
-  nextPlan() {
+  // Returns { ni, next, kind, at, fade, startAt, why } or null; `at` is when
+  // the change starts (seconds into this track), `fade` how long it takes,
+  // `startAt` where the next track starts, `why` what it went by (for the
+  // log in debug mode: see beginTransition). `from`: where this track is,
+  // as the change is begun (see beginTransition): Smart's fade over a quiet
+  // ending that's due already starts there.
+  nextPlan(from = 0) {
     if (this.remote || this.routed || this.repeat === 'one' || this.sleepEndOfTrack) return null;
     const cur = this.current;
     const ni = this.nextIndex();
@@ -1413,8 +1441,9 @@ class Player extends EventTarget {
     const mode = this.fades;
     // Where the browser can't play two tracks at once reliably (it can't
     // fade either), the next one starts as the current one is stopped.
-    const gapless = app.settings.gapless ? { ni, next, kind: canFade ? 'gapless' : 'cut', at: Math.max(0, d - GAPLESS_LEAD), startAt: 0 } : null;
-    if (mode === 'off' || (mode === 'smart' && followsOnAlbum(cur, next))) return gapless;
+    const gapless = (why) => (app.settings.gapless ? { ni, next, kind: canFade ? 'gapless' : 'cut', at: Math.max(0, d - GAPLESS_LEAD), startAt: 0, why } : null);
+    if (mode === 'off') return gapless('off');
+    if (mode === 'smart' && followsOnAlbum(cur, next)) return gapless('album');
     let end = d;
     let startAt = 0;
     let ending = null; // how this track ends, for "smart" (see transitions.js audibleSpan)
@@ -1425,41 +1454,38 @@ class Player extends EventTarget {
       if (b && b.start <= MAX_SKIP_IN) startAt = b.start;
     }
     // Straight on where this one's music ends, from where the next one's
-    // starts: the silence in between is skipped.
-    const straight = end < d - 1 || startAt ? { ni, next, kind: 'cut', at: end, startAt } : gapless;
+    // starts: the silence in between is skipped. (With nothing to skip
+    // after it, the next starts as it ends, from where its own music starts.)
+    const straight = (why) => {
+      if (end < d - 1) return { ni, next, kind: 'cut', at: end, startAt, why };
+      if (!startAt) return gapless(why);
+      return canFade ? { ni, next, kind: 'gapless', at: Math.max(0, d - GAPLESS_LEAD), startAt, why } : { ni, next, kind: 'cut', at: end, startAt, why };
+    };
+    const quietKind = app.settings.quietEndings ?? 'quiet';
     // Without a fade, a quiet ending plays out: cutting it off part-way
     // would be heard.
-    if (!canFade) return straight;
-    // "Smart" fades only where the music dies away. A track that ends cold
-    // (loud to the last, as a song that ends with a bang), or whose ending
-    // isn't known (no loudness analysis), plays out, and the next starts
-    // straight after at full volume: a fade over its last seconds is heard.
-    // (With nothing to skip after it, the next starts as it ends, from where
-    // its own music starts.)
-    if (mode === 'smart' && (!ending || ending.cold)) {
-      return end >= d - 1 && startAt ? { ni, next, kind: 'gapless', at: Math.max(0, d - GAPLESS_LEAD), startAt } : straight;
-    }
-    const quietFrom = ending?.quietFrom?.[app.settings.quietEndings ?? 'quiet'] ?? null;
+    if (!canFade) return straight('no-fade');
     const nextLen = (next.duration || 0) / 1000 || Infinity;
-    const set = Math.max(0.5, Math.min(Number(app.settings.fadeLength) || 5, end / 3, nextLen / 3));
-    let at = end - set;
-    let fade = set;
-    // Over a quiet ending, the fade starts where it does, but no more than
-    // MAX_QUIET_LEAD seconds before the music ends (and not in the first half
-    // of the track, or so near the end there's no time for SMART_FADE_MIN
-    // seconds of it), and lasts as long as the ending takes to go nearly
-    // silent (smartFade): its own length, not Crossfade length.
-    if (quietFrom != null) {
-      at = Math.min(Math.max(quietFrom, end - MAX_QUIET_LEAD, end / 2), end - Math.min(set, SMART_FADE_MIN));
-      fade = Math.max(0.5, Math.min(smartFade(ending, at, end, set), nextLen / 3));
-    } else if (ending?.loudUntil > at) {
-      // Loud until less than Crossfade length before its music ends (its
-      // last chord ringing out, say): the fade starts as that dies away, not
-      // over it, and lasts until the music ends.
-      at = ending.loudUntil;
-      fade = Math.max(0.5, Math.min(end - at, nextLen / 3));
+    if (mode === 'smart') {
+      // "Smart" goes by how each track ends (its loudness analysis, from the
+      // server or kept here: see loudness.js). Where it goes quiet enough
+      // (Quiet endings) and stays so to the end of its music, the next one
+      // fades in from there as this one fades out, for as long as the
+      // ending takes to die away (see transitions.js quietChange). A track
+      // that's loud to the last (a song that ends with a bang), or doesn't
+      // go quiet enough before its music ends, or whose ending isn't known,
+      // plays out, and the next starts straight after, with no fade. (Where
+      // the fade's due already, as the ending's known only now, the next
+      // track's only now loaded, or this one's moved into its ending, it
+      // starts from where this one is.)
+      const change = quietChange(ending, quietKind, { end, from, nextLen });
+      if (!change) return straight(!ending ? 'unknown' : ending.cold ? 'cold' : quietKind === 'off' ? 'never' : 'loud');
+      return { ni, next, kind: 'fade', at: change.at, fade: change.fade, startAt, why: 'quiet' };
     }
-    return { ni, next, kind: 'fade', at: Math.max(0, at), fade, startAt };
+    // "Always": the next fades in as this one fades out, over Crossfade
+    // length, at the very end.
+    const fade = Math.max(0.5, Math.min(Number(app.settings.fadeLength) || 5, end / 3, nextLen / 3));
+    return { ni, next, kind: 'fade', at: Math.max(0, end - fade), fade, startAt, why: 'always' };
   }
 
   // Where the music starts and ends in the current track and the next one
@@ -1473,17 +1499,38 @@ class Player extends EventTarget {
     }
   }
 
-  async learn(track) {
-    if (!track?.id || phoneOnly(track) || this.spans.has(track.id) || !app.server) return;
-    const server = app.source?.serverId;
-    this.spans.set(track.id, null); // asked once; null until known (or for good, if it isn't analysed)
+  // (Known now: kept as the most recently known, SPANS_KEPT of them.)
+  knowSpan(id, span) {
+    this.spans.delete(id);
+    this.spans.set(id, span);
+    this.learnAfter.delete(id);
     while (this.spans.size > SPANS_KEPT) this.spans.delete(this.spans.keys().next().value);
+  }
+
+  // A track's span: kept on this device already (loudness.js: a downloaded
+  // track's are, with no connection), else asked of the server, once at a
+  // time, and asked again a little later where that fails (rather than
+  // never: the track would play out). One read an older way, or long ago,
+  // is used where the server can't be asked, and read again where it can.
+  async learn(track) {
+    const id = track?.id;
+    if (!id || this.spans.has(id) || this.learning.has(id)) return;
+    const kept = keptLoudness(track);
+    const away = phoneOnly(track) || !app.server || connection.lost;
+    if (kept && kept.span !== undefined && (!kept.stale || away)) return this.knowSpan(id, kept.span);
+    if (away || performance.now() < (this.learnAfter.get(id) || 0)) return;
+    const server = app.source?.serverId;
+    this.learning.add(id);
     try {
-      const values = await loudnessOf(track);
+      const got = await learnLoudness(track);
       // (Not for another server, chosen meanwhile: its track of that id is another.)
-      if (values && app.source?.serverId === server && this.spans.has(track.id)) this.spans.set(track.id, audibleSpan(values, (track.duration || 0) / 1000));
+      if (got && app.source?.serverId === server) this.knowSpan(id, got.span);
     } catch {
-      /* no analysis: the change happens at the end of the file */
+      if (app.source?.serverId !== server) return;
+      if (kept?.span !== undefined) this.knowSpan(id, kept.span);
+      else this.learnAfter.set(id, performance.now() + this.learnAgainMs);
+    } finally {
+      this.learning.delete(id);
     }
   }
 
@@ -1502,13 +1549,14 @@ class Player extends EventTarget {
   }
 
   beginTransition() {
-    const plan = this.nextPlan();
     const out = this.deck;
     const inn = this.spare;
-    if (!plan || this.transition || this.state !== 'playing' || inn.qid !== plan.next.qid || !inn.hasSource()) return;
     const now = out.el.currentTime;
+    const plan = this.nextPlan(now);
+    if (!plan || this.transition || this.state !== 'playing' || inn.qid !== plan.next.qid || !inn.hasSource()) return;
     if (plan.at - now > 0.25) return; // not yet (it moved): planned again on the next time update
     const ready = canSound(inn.el) && Math.abs((inn.el.currentTime || 0) - plan.startAt) <= SEEK_SLACK;
+    if (debugOn()) debugLog('player', `“${this.current?.title}” to “${plan.next.title}” at ${now.toFixed(1)} s: ${planText(plan)}`);
     if (plan.kind === 'cut' || (plan.kind === 'fade' && now >= plan.at + plan.fade && ready)) {
       this.switchToSpare(plan.ni, { startAt: plan.startAt });
       return;

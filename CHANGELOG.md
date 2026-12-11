@@ -3,6 +3,31 @@
 What changed in each version of plexamp-web, newest first. The version
 you're running is shown in **Settings › About**.
 
+## 0.41.12 - 2026-12-10
+
+### Fixed
+
+- **Smart crossfade let every downloaded song play out.** In the Android
+  app, with your server out of reach, the player had nothing to tell how a
+  downloaded song ends, so each one played to its very end before the next
+  started, however quietly it finished (and loudness levelling had nothing
+  to go by either). A loudness lookup that failed at home, as a connection
+  dropped for a moment, left that song the same for a while. Now the
+  loudness analysis of the tracks on the phone is kept on it too (read from
+  your server on a network downloads may use), and a lookup that fails is
+  tried again 10 seconds later.
+
+### Changed
+
+- **Smart crossfade follows how each song ends.** The next track fades in
+  from where a song gets quiet enough (**Settings › Playback › Quiet
+  endings** sets how quiet), up to 30 seconds before its end (was 15), and
+  the fade lasts until the song's music ends: long for a slow fade-out,
+  short for a last chord dying away. A song that's loud to its end still
+  plays out with no fade, the next starting straight after, and so does one
+  that never gets quiet enough. **Crossfade length** is now for **Always**
+  only, and shows only with it.
+
 ## 0.41.11 - 2026-12-03
 
 ### Fixed

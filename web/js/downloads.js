@@ -303,6 +303,14 @@ export const networkNow = () => ({ metered: typeof state?.metered === 'boolean' 
 // Whether the server can't be reached now, as far as the app knows.
 export const offlineNow = () => connection.lost || navigator.onLine === false;
 
+// The ids of this server's tracks on the phone.
+export const downloadedIds = () => [...saved];
+
+// Whether the network's one the app downloads on now (Settings › Downloads'
+// Download on): Wi-Fi, or mobile data too where that says so. What goes
+// with downloads is fetched ahead only then (see loudness.js).
+export const downloadsMayFetch = () => !onMobileData() || state?.settings?.network === 'any';
+
 // Whether a track's downloaded, and plays from the phone where it has to
 // (offline, whatever Play downloads says): another server's too.
 export function playableHere(track) {

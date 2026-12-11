@@ -675,7 +675,7 @@ const QUALITIES = [
 ];
 
 const FADES = [
-  ['smart', 'Smart', 'Fades only songs that fade out, and keeps albums gapless.'],
+  ['smart', 'Smart', 'Fades into the next song as this one dies away. Albums stay gapless.'],
   ['always', 'Always', 'Fades between every track.'],
   ['off', 'Off', 'No fades.'],
 ];
@@ -739,7 +739,8 @@ function playbackView({ el }) {
     value: Number(s.fadeLength) || 5,
     onChange: (v) => saveSettings({ fadeLength: v }),
   });
-  length.hidden = s.fades === 'off' || !canFade;
+  // (Smart's fades take as long as each song's ending does: only Always's have a length.)
+  length.hidden = s.fades !== 'always' || !canFade;
   const quiet = choiceRow({
     title: 'Quiet endings',
     subtitle: 'When to start the next track over a quiet ending.',
@@ -771,7 +772,7 @@ function playbackView({ el }) {
         value: s.fades || 'off',
         onChange: (v) => {
           saveSettings({ fades: v });
-          length.hidden = v === 'off' || !canFade;
+          length.hidden = v !== 'always' || !canFade;
           quiet.hidden = v !== 'smart' || !canFade;
         },
       }),
